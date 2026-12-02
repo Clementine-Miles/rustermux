@@ -22,15 +22,15 @@ import androidx.core.util.Pair;
 
 import com.termux.api.TermuxAPIConstants;
 import com.termux.api.TermuxApiReceiver;
-import com.termux.api.util.PendingIntentUtils;
+import com.termux.shared.termux.state.OperationalState;
 import com.termux.api.util.ResultReturner;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintWriter;
-import java.util.Objects;
 import java.util.UUID;
 
 public class NotificationAPI {
@@ -50,11 +50,15 @@ public class NotificationAPI {
      * Show a notification. Driven by the termux-show-notification script.
      */
     public static void onReceiveShowNotification(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
-        Logger.logDebug(LOG_TAG, "onReceiveShowNotification");
+        String type = intent.getStringExtra("type");
+        if (type != null && !"default".equals(type)) {
+            ResultReturner.returnError(apiReceiver, intent, "Unsupported notification style: " + type);
+            return;
+        }
 
         ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
             @Override
-            public void writeResult(PrintWriter out) {
+            public void writeResult(PrintWriter out) throws IOException {
                 NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
 
                 NotificationChannel channel = new NotificationChannel(getPlatformChannelId(CHANNEL_ID),
@@ -63,13 +67,14 @@ public class NotificationAPI {
                 String customChannelId = intent.getStringExtra("channel");
                 if (customChannelId != null && manager.getNotificationChannel(getPlatformChannelId(customChannelId)) == null) {
                     out.println("Notification channel not found.");
-                    return;
+                    throw new IOException("Unknown notification channel");
                 }
 
                 intent.putExtra(EXTRA_CONTENT, inputString);
                 Pair<NotificationCompat.Builder, String> notification = buildNotification(context, intent);
                 if (!postNotification(context, notification.second, notification.first.build())) {
                     out.println("Notifications are disabled. Allow notifications for Termux in Android settings and retry.");
+                    throw new IOException("Notification permission denied");
                 }
             }
         });
@@ -82,7 +87,7 @@ public class NotificationAPI {
             String channelId = intent.getStringExtra("id");
             if (TextUtils.isEmpty(channelId)) {
                 out.println("Channel id not specified.");
-                return;
+                throw new IOException("Missing notification channel ID");
             }
 
             String platformChannelId = getPlatformChannelId(channelId);
@@ -97,14 +102,15 @@ public class NotificationAPI {
                 String channelName = intent.getStringExtra("name");
                 if (TextUtils.isEmpty(channelName)) {
                     out.println("Cannot create a channel without a name.");
-                    return;
+                    throw new IOException("Missing notification channel name");
                 }
 
                 manager.createNotificationChannel(new NotificationChannel(platformChannelId, channelName, priorityFromIntent(intent)));
                 out.println("Created channel with id \"" + channelId + "\" and name \"" + channelName + "\".");
-            } catch (Exception e) {
+            } catch (IllegalArgumentException | SecurityException e) {
                 Logger.logError(LOG_TAG, "Could not create/delete channel: " + e.getClass().getSimpleName());
                 out.println("Could not create/delete channel.");
+                throw e;
             }
         });
     }
@@ -214,43 +220,10 @@ public class NotificationAPI {
         notification.setWhen(System.currentTimeMillis());
         notification.setShowWhen(true);
 
-        String imagePath = intent.getStringExtra("image-path");
-        if (imagePath != null) {
-            File imgFile = new File(imagePath);
-            if (imgFile.exists()) {
-                Bitmap myBitmap = BitmapFactory.decodeFile(imgFile.getAbsolutePath());
-
-                notification.setLargeIcon(myBitmap)
-                        .setStyle(new NotificationCompat.BigPictureStyle()
-                                .bigPicture(myBitmap));
-            }
-        }
-
-        String styleType = intent.getStringExtra("type");
-        if (Objects.equals(styleType, "media")) {
-            String mediaPrevious = intent.getStringExtra("media-previous");
-            String mediaPause = intent.getStringExtra("media-pause");
-            String mediaPlay = intent.getStringExtra("media-play");
-            String mediaNext = intent.getStringExtra("media-next");
-
-            if (mediaPrevious != null && mediaPause != null && mediaPlay != null && mediaNext != null) {
-                if (smallIconName == null) {
-                    notification.setSmallIcon(android.R.drawable.ic_media_play);
-                }
-
-                PendingIntent previousIntent = createAction(context, mediaPrevious);
-                PendingIntent pauseIntent = createAction(context, mediaPause);
-                PendingIntent playIntent = createAction(context, mediaPlay);
-                PendingIntent nextIntent = createAction(context, mediaNext);
-
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_previous, "previous", previousIntent));
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_pause, "pause", pauseIntent));
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_play, "play", playIntent));
-                notification.addAction(new NotificationCompat.Action(android.R.drawable.ic_media_next, "next", nextIntent));
-
-                notification.setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
-                        .setShowActionsInCompactView(0, 1, 3));
-            }
+        Bitmap image = loadNotificationImage(intent.getStringExtra("image-path"));
+        if (image != null) {
+            notification.setLargeIcon(image)
+                .setStyle(new NotificationCompat.BigPictureStyle().bigPicture(image));
         }
 
         if (groupKey != null) notification.setGroup(groupKey);
@@ -321,15 +294,26 @@ public class NotificationAPI {
         return id;
     }
 
+    private static Bitmap loadNotificationImage(String path) {
+        if (path == null || !new File(path).isFile()) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, options);
+        int largestSide = Math.max(options.outWidth, options.outHeight);
+        if (largestSide <= 0) return null;
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (largestSide / options.inSampleSize > 512) options.inSampleSize *= 2;
+        return BitmapFactory.decodeFile(path, options);
+    }
+
     public static void onReceiveRemoveNotification(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveRemoveNotification");
 
-        ResultReturner.noteDone(apiReceiver, intent);
-        String notificationId = intent.getStringExtra("id");
-        if (notificationId != null) {
-            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            manager.cancel(notificationId, 0);
-        }
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            String id = intent.getStringExtra("id");
+            if (id != null) context.getSystemService(NotificationManager.class).cancel(id, 0);
+        });
     }
 
     static NotificationCompat.Action createReplyAction(final Context context, Intent intent,
@@ -368,7 +352,7 @@ public class NotificationAPI {
 
         // Copy the notification options needed to render an ongoing notification after a reply.
         String[] textOptions = {"priority", "title", "led-color", "action", "group", "channel", "icon",
-                "image-path", "type", "media-previous", "media-pause", "media-play", "media-next",
+                "image-path",
                 "button_text_1", "button_text_2", "button_text_3", "button_action_1", "button_action_2",
                 "button_action_3", "on_delete_action", EXTRA_CONTENT};
         for (String option : textOptions) {
@@ -392,8 +376,7 @@ public class NotificationAPI {
         return null;
     }
 
-    public static void onReceiveReplyToNotification(TermuxApiReceiver termuxApiReceiver,
-                                                    Context context, Intent intent) {
+    public static void onReceiveReplyToNotification(Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceiveReplyToNotification");
 
         CharSequence reply = getMessageText(intent);
@@ -437,7 +420,7 @@ public class NotificationAPI {
         // Use unique request code for each action created so that pending intent extras are updated
         // and do not conflict when same action is recreated or between actions of different notifications.
         return PendingIntent.getService(context,
-                PendingIntentUtils.getNextRequestCode(context), executeIntent,
+                OperationalState.get(context).nextPendingIntentId(), executeIntent,
                 PendingIntent.FLAG_IMMUTABLE);
     }
 }

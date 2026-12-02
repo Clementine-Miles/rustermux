@@ -2,12 +2,10 @@ package com.termux.api.apis;
 
 import static com.termux.api.util.JsonUtils.*;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
-import android.os.Build;
 import android.util.JsonWriter;
 
 import com.termux.api.TermuxApiReceiver;
@@ -19,15 +17,10 @@ public class BatteryStatusAPI {
 
     private static final String LOG_TAG = "BatteryStatusAPI";
 
-    private static int sTargetSdkVersion;
-
     public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, Intent intent) {
         Logger.logDebug(LOG_TAG, "onReceive");
 
-        sTargetSdkVersion = context.getApplicationContext().getApplicationInfo().targetSdkVersion;
-
         ResultReturner.returnData(apiReceiver, intent, new ResultJsonWriter() {
-            @SuppressLint("DefaultLocale")
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 // - https://cs.android.com/android/platform/superproject/+/android-15.0.0_r1:frameworks/base/services/core/java/com/android/server/BatteryService.java;l=745
@@ -92,9 +85,8 @@ public class BatteryStatusAPI {
 
                 // Android returns battery temperature as int in tenths of degrees Celsius, like 255, so convert it to a decimal like 25.5°C.
                 // - https://cs.android.com/android/platform/superproject/+/android-15.0.0_r1:hardware/interfaces/health/aidl/android/hardware/health/HealthInfo.aidl;l=77-80
-                double batteryTemperature = ((double) batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE)) / 10f;
-                // Round the value to 1 decimal place.
-                batteryTemperature = (double) Math.round(batteryTemperature * 10.0f) / 10.0f;
+                int temperatureTenths = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+                Double batteryTemperature = temperatureTenths == Integer.MIN_VALUE ? null : temperatureTenths / 10.0;
 
                 String batteryStatusString;
                 int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
@@ -122,7 +114,7 @@ public class BatteryStatusAPI {
                 // - https://stackoverflow.com/questions/24500795/android-battery-voltage-unit-discrepancies
                 int batteryVoltage = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
                 // If in V, convert to mV.
-                if (batteryVoltage < 100) {
+                if (batteryVoltage > 0 && batteryVoltage < 100) {
                     Logger.logVerbose(LOG_TAG, "Fixing voltage from " + batteryVoltage + " to " + (batteryVoltage * 1000));
                     batteryVoltage = batteryVoltage * 1000;
                 }
@@ -176,10 +168,7 @@ public class BatteryStatusAPI {
     private static Integer getIntProperty(BatteryManager batteryManager, int id) {
         if (batteryManager == null) return null;
         int value = batteryManager.getIntProperty(id);
-        if (sTargetSdkVersion < Build.VERSION_CODES.P)
-            return value != 0 ? value : null;
-        else
-            return value != Integer.MIN_VALUE ? value : null;
+        return value != Integer.MIN_VALUE ? value : null;
     }
 
     /**

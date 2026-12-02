@@ -18,4 +18,15 @@ public class ApcTest extends TerminalTestCase {
             .assertLinesAre("hello  world", "            ");
     }
 
+    public void testCancellationRecoversIntoPrintableText() {
+        withTerminalSized(6, 2).enterString("A\033_first\030B\033_second\033\032C")
+            .assertLinesAre("ABC   ", "      ");
+    }
+
+    public void testRepeatedEscapeBeforeFragmentedTerminator() {
+        withTerminalSized(6, 2).enterString("A\033_payload\033");
+        enterString("\033");
+        enterString("\\B").assertLinesAre("AB    ", "      ");
+    }
+
 }

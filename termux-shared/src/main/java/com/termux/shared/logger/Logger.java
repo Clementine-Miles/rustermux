@@ -11,11 +11,9 @@ import androidx.annotation.NonNull;
 import com.termux.shared.R;
 import com.termux.shared.data.DataUtils;
 
-import java.io.IOException;
-import java.io.PrintWriter;
-import java.io.StringWriter;
+import com.termux.shared.diagnostics.DiagnosticText;
+
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 public class Logger {
@@ -42,16 +40,6 @@ public class Logger {
      * https://cs.android.com/android/_/android/platform/system/core/+/android10-release:liblog/include/log/log_read.h;l=127
      */
     public static final int LOGGER_ENTRY_MAX_PAYLOAD = 4068; // 4068 bytes
-
-    /**
-     * The maximum safe size of the log entry payload that can be written to the logger, based on
-     * {@link #LOGGER_ENTRY_MAX_PAYLOAD}. Using 4000 as a safe limit to give log tag and its
-     * prefix/suffix max 68 characters for itself. Use "log*Extended()" functions to use max possible
-     * limit if tag is already known.
-     */
-    public static final int LOGGER_ENTRY_MAX_SAFE_PAYLOAD = 4000; // 4000 bytes
-
-
 
     public static void logMessage(int logPriority, String tag, String message) {
         if (logPriority == Log.ERROR && CURRENT_LOG_LEVEL >= LOG_LEVEL_NORMAL)
@@ -244,21 +232,11 @@ public class Logger {
 
 
 
-    public static void logDebugAndShowToast(Context context, String tag, String message) {
-        if (CURRENT_LOG_LEVEL >= LOG_LEVEL_DEBUG) {
-            logDebug(tag, message);
-            showToast(context, message, true);
-        }
-    }
-
-    public static void logDebugAndShowToast(Context context, String message) {
-        logDebugAndShowToast(context, DEFAULT_LOG_TAG, message);
-    }
-
-
-
     public static void logStackTraceWithMessage(String tag, String message, Throwable throwable) {
-        Logger.logErrorExtended(tag, getMessageAndStackTraceString(message, throwable));
+        String prefix = message == null ? "" : DiagnosticText.sanitize(message);
+        String details = throwable == null ? "" : DiagnosticText.describe(throwable);
+        logErrorExtended(tag, prefix.isEmpty() || details.isEmpty()
+            ? prefix + details : prefix + "\n" + details);
     }
 
     public static void logStackTraceWithMessage(String message, Throwable throwable) {
@@ -275,120 +253,16 @@ public class Logger {
 
 
 
-    public static void logStackTracesWithMessage(String tag, String message, List<Throwable> throwablesList) {
-        Logger.logErrorExtended(tag, getMessageAndStackTracesString(message, throwablesList));
-    }
-
-
-
-    public static String getMessageAndStackTraceString(String message, Throwable throwable) {
-        if (message == null && throwable == null)
-            return null;
-        else if (message != null && throwable != null)
-            return message + ":\n" + getStackTraceString(throwable);
-        else if (throwable == null)
-            return message;
-        else
-            return getStackTraceString(throwable);
-    }
-
-    public static String getMessageAndStackTracesString(String message, List<Throwable> throwablesList) {
-        if (message == null && (throwablesList == null || throwablesList.size() == 0))
-            return null;
-        else if (message != null && (throwablesList != null && throwablesList.size() != 0))
-            return message + ":\n" + getStackTracesString(null, getStackTracesStringArray(throwablesList));
-        else if (throwablesList == null || throwablesList.size() == 0)
-            return message;
-        else
-            return getStackTracesString(null, getStackTracesStringArray(throwablesList));
-    }
-
-
-
-    public static String getStackTraceString(Throwable throwable) {
-        if (throwable == null) return null;
-
-        String stackTraceString = null;
-
-        try {
-            StringWriter errors = new StringWriter();
-            PrintWriter pw = new PrintWriter(errors);
-            throwable.printStackTrace(pw);
-            pw.close();
-            stackTraceString = errors.toString();
-            errors.close();
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
-
-        return stackTraceString;
-    }
-
-
-
-    public static String[] getStackTracesStringArray(Throwable throwable) {
-        return getStackTracesStringArray(Collections.singletonList(throwable));
-    }
-
-    public static String[] getStackTracesStringArray(List<Throwable> throwablesList) {
-        if (throwablesList == null) return null;
-        final String[] stackTraceStringArray = new String[throwablesList.size()];
-        for (int i = 0; i < throwablesList.size(); i++) {
-            stackTraceStringArray[i] = getStackTraceString(throwablesList.get(i));
-        }
-        return stackTraceStringArray;
-    }
-
-
-
-    public static String getStackTracesString(String label, String[] stackTraceStringArray) {
-        if (label == null) label = "StackTraces:";
-        StringBuilder stackTracesString = new StringBuilder(label);
-
-        if (stackTraceStringArray == null || stackTraceStringArray.length == 0) {
-            stackTracesString.append(" -");
-        } else {
-            for (int i = 0; i != stackTraceStringArray.length; i++) {
-                if (stackTraceStringArray.length > 1)
-                    stackTracesString.append("\n\nStacktrace ").append(i + 1);
-
-                stackTracesString.append("\n```\n").append(stackTraceStringArray[i]).append("\n```\n");
-            }
-        }
-
-        return stackTracesString.toString();
-    }
-
-    public static String getStackTracesMarkdownString(String label, String[] stackTraceStringArray) {
-        if (label == null) label = "StackTraces";
-        StringBuilder stackTracesString = new StringBuilder("### " + label);
-
-        if (stackTraceStringArray == null || stackTraceStringArray.length == 0) {
-            stackTracesString.append("\n\n`-`");
-        } else {
-            for (int i = 0; i != stackTraceStringArray.length; i++) {
-                if (stackTraceStringArray.length > 1)
-                    stackTracesString.append("\n\n\n#### Stacktrace ").append(i + 1);
-
-                stackTracesString.append("\n\n```\n").append(stackTraceStringArray[i]).append("\n```");
-            }
-        }
-
-        stackTracesString.append("\n##\n");
-
-        return stackTracesString.toString();
-    }
-
     public static String getSingleLineLogStringEntry(String label, Object object, String def) {
         if (object != null)
-            return label + ": `" + object + "`";
+            return label + ": " + object;
         else
             return  label + ": "  +  def;
     }
 
     public static String getMultiLineLogStringEntry(String label, Object object, String def) {
         if (object != null)
-            return label + ":\n```\n" + object + "\n```\n";
+            return label + ":\n" + object;
         else
             return  label + ": "  +  def;
     }

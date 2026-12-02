@@ -1,5 +1,6 @@
 package com.termux.app.terminal;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Typeface;
@@ -78,13 +79,12 @@ public final class TerminalAppearance {
         new AlertDialog.Builder(context)
             .setTitle(setting.title)
             .setSingleChoiceItems(titles, selectedIndex, (dialog, which) -> {
-                if (select(setting, setting.options[which].value)) {
-                    dialog.dismiss();
-                    onSelection.run();
-                } else {
-                    dialog.dismiss();
-                    Toast.makeText(context, config.diagnostic(), Toast.LENGTH_LONG).show();
-                }
+                dialog.dismiss();
+                config.setAsync(setting.key, selected, setting.options[which].value, success -> {
+                    if (context instanceof Activity && ((Activity) context).isDestroyed()) return;
+                    if (success) onSelection.run();
+                    else Toast.makeText(context, config.diagnostic(), Toast.LENGTH_LONG).show();
+                });
             })
             .setNegativeButton(android.R.string.cancel, null)
             .show();
@@ -94,17 +94,16 @@ public final class TerminalAppearance {
         return config.set(setting.key, selection);
     }
 
-    void applyColorScheme(TerminalColorScheme colorScheme) {
+    void applyColorScheme(TerminalColorScheme colorScheme, TermuxConfig.Snapshot snapshot) {
         try {
-            colorScheme.updateWith(TerminalPalette.load(context, config.snapshot()));
+            colorScheme.updateWith(TerminalPalette.load(context, snapshot));
         } catch (IOException | IllegalArgumentException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Could not load the terminal palette", e);
             colorScheme.updateWith(new Properties());
         }
     }
 
-    Typeface loadFont() {
-        TermuxConfig.Snapshot snapshot = config.snapshot();
+    Typeface loadFont(TermuxConfig.Snapshot snapshot) {
         String selection = snapshot.get(ConfigKeys.FONT);
         try {
             if ("custom".equals(selection)) {

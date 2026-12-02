@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_get_copy_failed">Could not save the selected file.</string>
+</resources>

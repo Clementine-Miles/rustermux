@@ -1,9 +1,8 @@
 package com.termux.app;
 
-import com.termux.shared.errors.Error;
-import com.termux.shared.file.FileUtils;
-import com.termux.shared.shell.command.environment.UnixShellEnvironment;
+import com.termux.shared.file.RecursiveFileDelete;
 import com.termux.shared.termux.TermuxConstants;
+import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -65,7 +64,7 @@ final class BootstrapInstallation {
         if (!Files.isRegularFile(status) || Files.size(status) == 0 || !isExecutable(prefix.resolve("bin/dpkg"))) {
             return false;
         }
-        for (String shell : UnixShellEnvironment.LOGIN_SHELL_BINARIES) {
+        for (String shell : TermuxShellEnvironment.LOGIN_SHELL_BINARIES) {
             if (isExecutable(prefix.resolve("bin").resolve(shell))) return true;
         }
         return false;
@@ -76,21 +75,37 @@ final class BootstrapInstallation {
     }
 
     static void install(Path prefix, Path staging, byte[] archive) throws IOException {
+        Path installedPrefix = prefix.toAbsolutePath().normalize();
+        Path expectedStaging = installedPrefix.resolveSibling("usr-staging");
+        if (installedPrefix.getParent() == null || !"usr".equals(installedPrefix.getFileName().toString())
+            || !expectedStaging.equals(staging.toAbsolutePath())
+            || !installedPrefix.equals(prefix.toAbsolutePath())) {
+            throw new IOException("Invalid bootstrap installation or staging path");
+        }
         State state = inspect(prefix);
         if (state == State.INITIALIZED) return;
         if (state == State.DAMAGED) throw new DamagedPrefixException(prefix);
 
-        Error cleanup = FileUtils.deleteFile("bootstrap staging directory", staging.toString(), true);
-        if (cleanup != null) throw new IOException(cleanup.getMinimalErrorString());
+        RecursiveFileDelete.deleteDirectoryIfPresent(staging);
         Files.createDirectory(staging, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        extract(staging, archive);
-        if (!isInitialized(staging)) throw new IOException("Bootstrap archive is missing its shell or package database");
-
-        state = inspect(prefix);
-        if (state == State.INITIALIZED) return;
-        if (state == State.DAMAGED) throw new DamagedPrefixException(prefix);
-        if (state == State.EMPTY) visitScaffolding(prefix, true);
-        Files.move(staging, prefix, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            extract(staging, archive);
+            if (!isInitialized(staging)) throw new IOException("Bootstrap archive is missing its shell or package database");
+            state = inspect(prefix);
+            if (state == State.DAMAGED) throw new DamagedPrefixException(prefix);
+            if (state != State.INITIALIZED) {
+                if (state == State.EMPTY) visitScaffolding(prefix, true);
+                Files.move(staging, prefix, StandardCopyOption.ATOMIC_MOVE);
+            }
+        } catch (IOException failure) {
+            try {
+                RecursiveFileDelete.deleteDirectoryIfPresent(staging);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+        RecursiveFileDelete.deleteDirectoryIfPresent(staging);
     }
 
     private static void visitScaffolding(Path prefix, boolean remove) throws IOException {

@@ -13,7 +13,7 @@ apk=app/build/outputs/apk/release/app-release-unsigned.apk
 python3 tools/verify_apk.py "$apk"
 ```
 
-The verifier checks package identity, SDK levels, the ABI, the application debug flag, the embedded AArch64 bootstrap, and 16 KiB ELF load alignment. It verifies the signature when the APK is signed. The instrumented library test is a separate artifact signed by the local Android test tooling. Use `./gradlew :termux-shared:connectedReleaseAndroidTest` with a booted ARM64 Android 14+ device.
+The verifier checks package identity, SDK levels, the ABI, the application debug flag, the embedded AArch64 bootstrap, 16 KiB ELF load alignment, and the packaged commands and component boundaries. It verifies the signature when the APK is signed. The instrumented library test is a separate artifact signed by the local Android test tooling. Use `./gradlew :termux-shared:connectedReleaseAndroidTest` with a booted ARM64 Android 14+ device.
 
 The app's minimum SDK and native API are 34, its compile SDK is 36, and its target SDK is 28. The target preserves the existing userland's ability to execute files from the app's writable private prefix. The upstream `apt-android-7` name identifies the userland archive that the build verifies and embeds.
 
@@ -47,13 +47,15 @@ toggle-control = "ctrl+alt+shift+space"
 
 The `terminal`, `fonts`, and `colors` tables control the terminal. The `interface` table controls app colors and window presentation. Input and extra keys have separate tables, with `sessions` and `shortcuts` for session controls. The `preferences` table holds diagnostics and integration switches. The `icons` table maps Android interface actions to code points in the bundled Hack Nerd Font Mono. Android notifications use compiled drawable resources.
 
-On first use the app imports supported values from the existing properties, custom appearance files, and app preferences, then reads the TOML file on subsequent loads. It leaves the originals in place. Missing keys inherit bundled defaults. Unknown keys are reported and preserved by Settings edits. An invalid file shows a diagnostic and keeps the last valid snapshot when available. Use a readable TrueType or OpenType file inside the Termux home directory for `fonts.custom-path`.
+On first use the app imports supported values from the existing properties, custom appearance files, and app preferences, then reads the TOML file on subsequent loads. It leaves the originals in place. Runtime consumers read typed values from an immutable snapshot. Missing keys inherit the bundled defaults, and a tested compiled fallback covers bundle-loading failure. Settings writes preserve unknown keys and comments where practical. An invalid file keeps the last valid snapshot when available. Use a readable TrueType or OpenType file inside the Termux home directory for `fonts.custom-path`.
 
-Run `termux-reload-settings` after editing. Most settings apply in place. A terminal palette change affects terminal colors, while an unrelated setting leaves OSC color changes in running sessions alone. Working directory and transcript size apply to new sessions. Restart the app process after changing `terminal.am-socket`.
+Run `termux-reload-settings` after editing. Most settings apply in place, and a theme change may recreate the Activity while the service keeps its sessions. A terminal palette change affects terminal colors, while an unrelated setting leaves OSC color changes in running sessions alone. An explicit reload also resets temporary presentation overrides. Working directory and transcript size apply to new sessions. Restart the app process after changing `terminal.am-socket`.
+
+Settings changes are serialized off the UI thread. Font gestures preview in memory and commit at the end of the gesture. The writer checks for external edits around the atomic replacement, and reports detected conflicts. An unrelated editor can still write outside the app's advisory lock. The app-private `rustermux_state` store owns operational counters and initialization markers, and Android owns permissions, component enablement, and notification settings.
 
 ## Session controls
 
-Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a tab to rename it, move it, or end the process. An exited tab keeps its transcript until you close it. The empty screen allows you to open a new shell. The service owns the live sessions and selection across Activity recreation. Android process death ends those processes.
+Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a tab to rename it, move it, or end the process. An exited tab keeps its transcript until you close it. The eight-session cap includes exited tabs. The empty screen allows you to open a new shell. The service owns the live sessions and selection across Activity recreation. Android process death ends those processes.
 
 **Ctrl+Alt+Shift+Space** enters or leaves session-control mode on a hardware keyboard. The session-control button provides a touch entry point. In that mode, use `n` for a new session, Left and Right to switch, Shift+Left and Shift+Right to reorder, `r` to rename, `x` to terminate, `c` to close an exited session, and `b` to toggle tabs. Escape leaves the mode. To show hidden controls by touch, long-press the terminal and choose **More → Show session tabs**. Ordinary terminal keystrokes reach the PTY while session-control mode is off. The configuration accepts different shortcuts and can disable an individual binding.
 
@@ -66,7 +68,13 @@ Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a 
 | `terminal-view` | Canvas rendering, keyboard input, selection, and accessibility |
 | `termux-shared` | Configuration, file and process helpers, and local socket and Activity Manager transport |
 
-Layout hierarchies are built in Java. The Android manifests and resource XML carry package components, localized strings, themes, launcher art, notification drawables, and platform shortcuts and declarations. The integrated API uses a private receiver and validates Unix socket peer identities. Connection and response-idle timeouts remain in place. Android manages permission grants and access to protected hardware.
+Layout hierarchies are built in Java. The Android manifests and resource XML carry package components, localized strings, themes, launcher art, notification drawables, and platform shortcuts and declarations. Android manages permission grants and access to protected hardware. The integrated API uses a private receiver and verifies Unix socket peers. [Retained and removed Android commands](android-api.md)
+
+`ExecutionRequest` owns immutable launch arguments, mode, environment overrides, and the requested working directory. A shared preparer resolves the executable and directory off the UI thread. A request-specific environment override takes precedence over the normal application environment. An explicit invalid directory fails launch. New sessions opened from an active terminal use its working directory when available. The first session and other interactive launches without a directory use the configured default. Background notification actions default to the Termux home directory. The failsafe shell can use the app's files directory for recovery if the selected directory is unavailable.
+
+`SessionRegistry` owns ordered interactive session identities and selection. `TerminalSession` owns each PTY's asynchronous startup, I/O, process identity, and lifecycle. After child exit, it allows up to 500 ms for the PTY reader to drain, renders the output accepted into its queue, and can discard bytes still unread from the PTY. This bounds shutdown when a descendant holds the slave open. The Android service stays alive across ordinary Activity recreation and releases its sessions when it stops. Non-interactive notification actions use a separate process runner with `/dev/null` streams because these actions have no terminal or output consumer.
+
+Low-level launch and filesystem operations preserve exceptions and their causes. The surviving numeric compatibility errors are immutable and scoped to filesystem and local-socket boundaries. The local diagnostic viewer displays bounded plain text and can copy it on request. The app keeps the latest crash record in private storage for up to 14 days. It omits terminal transcripts, configuration files, and process environments from automatic records.
 
 ## Upstream sources
 

@@ -27,6 +27,40 @@ EXPECTED_LIBRARIES = {
     "libtermux-api-client.so",
     "libtermux-bootstrap.so",
 }
+API_WRAPPERS = {
+    f"termux-{command}" for command in (
+        "battery-status", "clipboard-get", "clipboard-set", "notification",
+        "notification-channel", "notification-remove", "share", "storage-get",
+        "toast", "vibrate", "volume", "saf-create", "saf-dirs", "saf-ls",
+        "saf-managedir", "saf-mkdir", "saf-read", "saf-rm", "saf-stat", "saf-write",
+    )
+}
+PRIVATE_API_COMPONENTS = {
+    "com.termux.api.TermuxApiReceiver",
+    "com.termux.api.apis.ShareAPI$ContentProvider",
+    "com.termux.api.apis.SAFAPI$SAFActivity",
+    "com.termux.api.apis.StorageGetAPI$StorageActivity",
+}
+EXPORTED_COMPONENTS = {
+    "com.termux.app.TermuxActivity",
+    "com.termux.app.api.file.FileShareReceiverActivity",
+    "com.termux.app.api.file.FileViewReceiverActivity",
+    "com.termux.filepicker.TermuxDocumentsProvider",
+}
+RETIRED_PERMISSIONS = {
+    "android.permission." + permission for permission in (
+        "ACCESS_BACKGROUND_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION",
+        "ACCESS_WIFI_STATE", "BODY_SENSORS", "CALL_PHONE", "CAMERA", "CHANGE_WIFI_STATE",
+        "DUMP", "NFC", "PACKAGE_USAGE_STATS", "READ_CALL_LOG", "READ_CONTACTS",
+        "READ_LOGS", "READ_PHONE_STATE", "READ_SMS", "RECEIVE_BOOT_COMPLETED",
+        "RECORD_AUDIO", "SEND_SMS", "SET_WALLPAPER", "TRANSMIT_IR", "USE_BIOMETRIC",
+        "WRITE_SETTINGS",
+    )
+} | {"com.android.alarm.permission.SET_ALARM"}
+RETIRED_DRAWABLES = {
+    "current_session", "current_session_black", "session_background_selected",
+    "session_background_black_selected", "session_ripple", "session_ripple_black",
+}
 
 
 def verify_aarch64(name, binary):
@@ -74,7 +108,54 @@ def verify_manifest(apk_path, build_tools):
         raise ValueError(f"APK must declare only the {ABI} ABI")
     if "application-debuggable" in badging:
         raise ValueError("APK is debuggable")
+    for line in badging:
+        permission = re.match(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", line)
+        if permission and permission.group(1) in RETIRED_PERMISSIONS:
+            raise ValueError(f"APK retains permission {permission.group(1)}")
     print(f"Verified {PACKAGE}, minimum SDK {MIN_SDK}, target SDK {TARGET_SDK}, and a non-debuggable manifest")
+
+
+def verify_surface(apk, apk_path, build_tools):
+    wrapper_dir = "assets/termux-api/bin/"
+    wrappers = {entry[len(wrapper_dir):] for entry in apk.namelist() if entry.startswith(wrapper_dir) and not entry.endswith("/")}
+    if wrappers != API_WRAPPERS:
+        raise ValueError(f"Unexpected bundled API wrapper changes: {', '.join(sorted(wrappers ^ API_WRAPPERS))}")
+
+    manifest = subprocess.check_output(
+        [build_tools / "aapt2", "dump", "xmltree", apk_path, "--file", "AndroidManifest.xml"], text=True
+    ).splitlines()
+    components = {}
+    for index, line in enumerate(manifest):
+        component = re.match(r"^( +)E: (?:activity|activity-alias|receiver|service|provider) ", line)
+        if component is None:
+            continue
+        prefix = " " * (len(component.group(1)) + 2)
+        attrs = {}
+        for attribute in manifest[index + 1:]:
+            if not attribute.startswith(prefix + "A: "):
+                break
+            match = re.match(r"\s+A: http://schemas.android.com/apk/res/android:(\w+)\([^)]*\)=(\S+)", attribute)
+            if match:
+                attrs[match.group(1)] = match.group(2).strip('"')
+        if "name" in attrs:
+            components[attrs["name"]] = attrs
+    public = {name for name, attrs in components.items() if attrs.get("exported") == "true"}
+    if public != EXPORTED_COMPONENTS:
+        raise ValueError(f"Unexpected exported component changes: {', '.join(sorted(public ^ EXPORTED_COMPONENTS))}")
+    api_components = {name for name in components if name.startswith("com.termux.api.")}
+    if api_components != PRIVATE_API_COMPONENTS or any(components[name].get("exported") != "false" for name in api_components):
+        raise ValueError("Unexpected or exported Android API component")
+    sharing = components["com.termux.api.apis.ShareAPI$ContentProvider"]
+    if sharing.get("authorities") != "com.termux.api.sharedfiles" or sharing.get("grantUriPermissions") != "true":
+        raise ValueError("Android API sharing must use per-URI grants")
+    if components["com.termux.filepicker.TermuxDocumentsProvider"].get("permission") != "android.permission.MANAGE_DOCUMENTS":
+        raise ValueError("The exported documents provider must require MANAGE_DOCUMENTS")
+
+    resources = subprocess.check_output([build_tools / "aapt2", "dump", "resources", apk_path], text=True)
+    drawables = set(re.findall(r"^\s+resource\s+0x[\da-f]+ drawable/(\w+)", resources, re.M))
+    if drawables & RETIRED_DRAWABLES:
+        raise ValueError(f"APK retains sidebar drawables: {', '.join(sorted(drawables & RETIRED_DRAWABLES))}")
+    print(f"Verified {len(wrappers)} bundled API commands, private IPC, and retired API and sidebar exclusions")
 
 
 def verify_signature(apk, apk_path, build_tools):
@@ -111,6 +192,7 @@ def verify_apk(apk_path, bootstrap_path, build_tools):
                     bootstrap_elfs += 1
 
     with ZipFile(apk_path) as apk:
+        verify_surface(apk, apk_path, build_tools)
         libraries = set()
         for entry in apk.infolist():
             parts = PurePosixPath(entry.filename).parts

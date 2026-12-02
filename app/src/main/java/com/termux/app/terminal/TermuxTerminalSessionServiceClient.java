@@ -27,11 +27,6 @@ public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSess
     }
 
     @Override
-    public void setTerminalShellPid(@NonNull TerminalSession session, int pid) {
-        service.setShellPid(session, pid);
-    }
-
-    @Override
     public Integer getTerminalCursorStyle() {
         return service.getCursorStyle();
     }

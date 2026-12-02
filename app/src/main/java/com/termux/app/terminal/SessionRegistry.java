@@ -94,6 +94,12 @@ public final class SessionRegistry<T> {
         return true;
     }
 
+    @Nullable
+    public String name(String id) {
+        int index = indexOf(id);
+        return index < 0 ? null : entries.get(index).name;
+    }
+
     public boolean rename(String id, @Nullable String name) {
         int index = indexOf(id);
         if (index < 0) return false;

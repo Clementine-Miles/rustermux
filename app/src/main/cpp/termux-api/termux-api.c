@@ -3,8 +3,8 @@
  * 9e7f1531e1aa4a9c1e261a2dbde4de93653c366e.
  * Copyright (c) 2017-2021 Termux. MIT License, see assets/termux-api/LICENSE.
  *
- * The explicit Android broadcast carries the API arguments and two abstract
- * Unix addresses. The API connects to these to read stdin and write stdout.
+ * The explicit Android broadcast carries the API arguments and three abstract
+ * Unix addresses. The API uses them for stdin, stdout, and a separate completion status.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -13,6 +13,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,9 +30,6 @@
 #ifndef PREFIX
 #define PREFIX "/data/data/com.termux/files/usr"
 #endif
-#ifndef API_ROOT
-#define API_ROOT "/data/data/com.termux/files/apps/com.termux/termux-api"
-#endif
 #define API_RECEIVER "com.termux/com.termux.api.TermuxApiReceiver"
 #define API_VERSION "0.60.0"
 #define DEFAULT_TIMEOUT_SECONDS 120
@@ -40,6 +38,7 @@
 struct input_forwarder {
     int server;
     int timeout;
+    atomic_int error;
 };
 
 static int64_t monotonic_millis(void) {
@@ -130,27 +129,37 @@ static int accept_from_app(int server, int timeout, pid_t *broadcast) {
 }
 
 static void *forward_input(void *argument) {
-    const struct input_forwarder *input = argument;
+    struct input_forwarder *input = argument;
     int connection = accept_from_app(input->server, input->timeout, NULL);
     close(input->server);
     if (connection < 0) return NULL;
 
     char buffer[4096];
+    int error = 0;
     for (;;) {
         ssize_t received = read(STDIN_FILENO, buffer, sizeof(buffer));
-        if (received < 0 && errno == EINTR) continue;
-        if (received <= 0) break;
+        if (received < 0) {
+            if (errno == EINTR) continue;
+            error = errno;
+            break;
+        }
+        if (received == 0) break;
 
         ssize_t written = 0;
         while (written < received) {
             ssize_t sent = send(connection, buffer + written, (size_t) (received - written), MSG_NOSIGNAL);
             if (sent < 0 && errno == EINTR) continue;
-            if (sent <= 0) goto done;
+            if (sent <= 0) {
+                error = sent < 0 ? errno : EIO;
+                goto done;
+            }
             written += sent;
         }
     }
 
 done:
+    // Publish an input error before the API can observe EOF and report completion.
+    if (error) atomic_store_explicit(&input->error, error, memory_order_release);
     close(connection);
     return NULL;
 }
@@ -166,74 +175,59 @@ static int write_stdout(const char *buffer, size_t length) {
     return 0;
 }
 
-static int forward_output(int connection, int timeout, int *descriptor) {
+static int wait_readable(int connection, int timeout) {
     struct pollfd socket_status = {.fd = connection, .events = POLLIN};
+    int64_t deadline = monotonic_millis() + timeout;
     for (;;) {
-        int ready = poll(&socket_status, 1, timeout);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0) {
-            if (ready == 0) errno = ETIMEDOUT;
+        int64_t remaining = deadline - monotonic_millis();
+        if (timeout >= 0 && remaining <= 0) {
+            errno = ETIMEDOUT;
             return -1;
         }
+        int ready = poll(&socket_status, 1, timeout < 0 ? -1 : (int) remaining);
+        if (ready > 0) return 0;
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready == 0) errno = ETIMEDOUT;
+        return -1;
+    }
+}
 
+static int forward_output(int connection, int timeout) {
+    for (;;) {
+        if (wait_readable(connection, timeout) < 0) return -1;
         char buffer[4096];
-        union {
-            struct cmsghdr aligned;
-            char data[CMSG_SPACE(sizeof(int))];
-        } control;
-        struct iovec vector = {.iov_base = buffer, .iov_len = sizeof(buffer)};
-        struct msghdr message = {
-            .msg_iov = &vector,
-            .msg_iovlen = 1,
-            .msg_control = control.data,
-            .msg_controllen = sizeof(control.data),
-        };
-        ssize_t length = recvmsg(connection, &message, 0);
+        ssize_t length = read(connection, buffer, sizeof(buffer));
         if (length < 0 && errno == EINTR) continue;
         if (length <= 0) return (int) length;
-
-        bool received_descriptor = false;
-        for (struct cmsghdr *data = CMSG_FIRSTHDR(&message); data;
-             data = CMSG_NXTHDR(&message, data)) {
-            if (data->cmsg_level != SOL_SOCKET || data->cmsg_type != SCM_RIGHTS ||
-                data->cmsg_len < CMSG_LEN(sizeof(int))) continue;
-            size_t count = (data->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-            const unsigned char *values = CMSG_DATA(data);
-            for (size_t index = 0; index < count; ++index) {
-                if (*descriptor >= 0) close(*descriptor);
-                memcpy(descriptor, values + index * sizeof(int), sizeof(int));
-                received_descriptor = true;
-            }
-        }
-
-        // SCM_RIGHTS must accompany data. The API sends '@' when there is no stdout data.
-        if (received_descriptor && length == 1 && buffer[0] == '@') continue;
         if (write_stdout(buffer, (size_t) length) < 0) return -1;
     }
 }
 
-static int read_process_starttime(void) {
-    FILE *file = fopen("/proc/self/stat", "r");
-    if (!file) return -1;
-
-    char buffer[2048];
-    char *line = fgets(buffer, sizeof(buffer), file);
-    fclose(file);
-    char *field = line ? strrchr(line, ')') : NULL;
-    if (!field) return -1;
-
-    // The closing ')' of the executable name precedes field 3. Read field 22.
-    for (int index = 3; index <= 22; ++index) {
-        field = strchr(field, ' ');
-        if (!field) return -1;
-        ++field;
+static int receive_status(int server, int timeout, pid_t *broadcast) {
+    int connection = accept_from_app(server, timeout, broadcast);
+    if (connection < 0) return -1;
+    char status = 0;
+    ssize_t size = -1;
+    if (wait_readable(connection, timeout) == 0) {
+        do {
+            size = read(connection, &status, 1);
+        } while (size < 0 && errno == EINTR);
     }
-    unsigned long long ticks = strtoull(field, NULL, 10);
-    return ticks <= INT_MAX ? (int) ticks : -1;
+    int error = errno;
+    close(connection);
+    if (size < 0) {
+        errno = error;
+        return -1;
+    }
+    if (size != 1 || (status != '0' && status != '1')) {
+        errno = EPROTO;
+        return -1;
+    }
+    return status - '0';
 }
 
 static _Noreturn void send_broadcast(int argc, char **argv, const char *input_socket,
-                                    const char *output_socket, pid_t pid, int starttime) {
+                                    const char *output_socket, const char *status_socket) {
     int null = open("/dev/null", O_RDWR | O_CLOEXEC);
     if (null < 0 || dup2(null, STDIN_FILENO) < 0 || dup2(null, STDOUT_FILENO) < 0) {
         perror("termux-api: redirecting am");
@@ -241,29 +235,24 @@ static _Noreturn void send_broadcast(int argc, char **argv, const char *input_so
     }
     if (null > STDERR_FILENO) close(null);
 
-    char pid_string[24];
-    char uid_string[24];
-    char starttime_string[24];
-    snprintf(pid_string, sizeof(pid_string), "%ld", (long) pid);
-    snprintf(uid_string, sizeof(uid_string), "%lu", (unsigned long) getuid());
-    snprintf(starttime_string, sizeof(starttime_string), "%d", starttime);
-    char *base[] = {
-        "am", "broadcast", "--user", "current", "-n", API_RECEIVER,
+    char *base[] = {"am", "broadcast", "--user", "current", "-n", API_RECEIVER};
+    char *request[] = {
         "--es", "socket_input", (char *) input_socket,
         "--es", "socket_output", (char *) output_socket,
-        "--ei", "api_server_pid", pid_string,
-        "--ei", "api_server_uid", uid_string,
-        "--ei", "api_server_starttime", starttime_string,
-        "--es", "api_method",
+        "--es", "socket_status", (char *) status_socket,
+        "--es", "api_method", argv[1],
     };
     size_t base_count = sizeof(base) / sizeof(base[0]);
-    char **arguments = calloc(base_count + (size_t) argc, sizeof(*arguments));
+    size_t options_count = (size_t) argc - 2;
+    size_t request_count = sizeof(request) / sizeof(request[0]);
+    char **arguments = calloc(base_count + options_count + request_count + 1, sizeof(*arguments));
     if (!arguments) {
         perror("termux-api: allocating am arguments");
         _exit(EXIT_FAILURE);
     }
     memcpy(arguments, base, sizeof(base));
-    memcpy(arguments + base_count, argv + 1, (size_t) (argc - 1) * sizeof(*argv));
+    memcpy(arguments + base_count, argv + 2, options_count * sizeof(*argv));
+    memcpy(arguments + base_count + options_count, request, sizeof(request));
     // The socket bridge dispatches from the app itself. Direct app_process
     // startup can be blocked by Android's seccomp policy in a Termux session.
     const char *socket_enabled = getenv("TERMUX_APP__AM_SOCKET_SERVER_ENABLED");
@@ -275,21 +264,6 @@ static _Noreturn void send_broadcast(int argc, char **argv, const char *input_so
     execv(PREFIX "/bin/am", arguments);
     perror("termux-api: executing am");
     _exit(EXIT_FAILURE);
-}
-
-static _Noreturn void exec_callback(int descriptor) {
-    char number[24];
-    snprintf(number, sizeof(number), "%d", descriptor);
-    const char *export_fd = getenv("TERMUX_EXPORT_FD");
-    if (export_fd && strcmp(export_fd, "true") == 0) {
-        if (setenv("TERMUX_USB_FD", number, 1) == 0) {
-            execl(PREFIX "/bin/bash", "bash", API_ROOT "/libexec/termux-callback", NULL);
-        }
-    } else {
-        execl(PREFIX "/bin/bash", "bash", API_ROOT "/libexec/termux-callback", number, NULL);
-    }
-    perror("termux-api: executing USB callback");
-    exit(EXIT_FAILURE);
 }
 
 int main(int argc, char **argv) {
@@ -305,23 +279,26 @@ int main(int argc, char **argv) {
     int timeout = get_timeout();
     char output_socket[SOCKET_NAME_SIZE];
     char input_socket[SOCKET_NAME_SIZE];
+    char status_socket[SOCKET_NAME_SIZE];
     int output_server = listen_on_socket(output_socket);
     int input_server = output_server < 0 ? -1 : listen_on_socket(input_socket);
-    if (output_server < 0 || input_server < 0) {
+    int status_server = input_server < 0 ? -1 : listen_on_socket(status_socket);
+    if (status_server < 0) {
         perror("termux-api: opening response sockets");
         return EXIT_FAILURE;
     }
 
-    pid_t client = getpid();
-    int starttime = read_process_starttime();
     pid_t broadcast = fork();
     if (broadcast < 0) {
         perror("termux-api: starting broadcast");
         return EXIT_FAILURE;
     }
-    if (broadcast == 0) send_broadcast(argc, argv, input_socket, output_socket, client, starttime);
+    if (broadcast == 0) send_broadcast(argc, argv, input_socket, output_socket, status_socket);
 
-    struct input_forwarder input = {.server = input_server, .timeout = timeout};
+    // Commands that do not read stdin can finish while this worker is still waiting.
+    static struct input_forwarder input;
+    input.server = input_server;
+    input.timeout = timeout;
     pthread_t writer;
     int started = pthread_create(&writer, NULL, forward_input, &input);
     if (started != 0) {
@@ -339,14 +316,26 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
-    int descriptor = -1;
-    int result = forward_output(connection, timeout, &descriptor);
+    int result = forward_output(connection, timeout);
     close(connection);
     if (result < 0) {
         perror("termux-api: reading Android API response");
         if (broadcast > 0) kill(broadcast, SIGTERM);
         return EXIT_FAILURE;
     }
-    if (descriptor >= 0) exec_callback(descriptor);
-    return EXIT_SUCCESS;
+    int status = receive_status(status_server, timeout, &broadcast);
+    close(status_server);
+    if (status < 0) {
+        perror("termux-api: receiving Android API completion status");
+        if (broadcast > 0) kill(broadcast, SIGTERM);
+        return EXIT_FAILURE;
+    }
+    int input_error = atomic_load_explicit(&input.error, memory_order_acquire);
+    if (input_error) {
+        errno = input_error;
+        perror("termux-api: forwarding stdin");
+        return EXIT_FAILURE;
+    }
+    if (status != 0) fputs("termux-api: Android API request failed\n", stderr);
+    return status;
 }

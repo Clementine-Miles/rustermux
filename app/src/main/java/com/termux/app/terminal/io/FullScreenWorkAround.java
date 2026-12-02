@@ -3,6 +3,7 @@ package com.termux.app.terminal.io;
 import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 
 import com.termux.app.TermuxActivity;
 
@@ -20,10 +21,12 @@ public class FullScreenWorkAround {
     private final ViewGroup.LayoutParams mViewGroupLayoutParams;
 
     private final TermuxActivity mActivity;
+    private final int originalHeight;
+    private final ViewTreeObserver.OnGlobalLayoutListener layout = this::possiblyResizeChildOfContent;
 
 
-    public static void apply(TermuxActivity activity) {
-        new FullScreenWorkAround(activity);
+    public static FullScreenWorkAround apply(TermuxActivity activity) {
+        return new FullScreenWorkAround(activity);
     }
 
     private FullScreenWorkAround(TermuxActivity activity) {
@@ -31,10 +34,18 @@ public class FullScreenWorkAround {
         mChildOfContent = content.getChildAt(0);
         mViewGroupLayoutParams = mChildOfContent.getLayoutParams();
         mActivity = activity;
-        mChildOfContent.getViewTreeObserver().addOnGlobalLayoutListener(this::possiblyResizeChildOfContent);
+        originalHeight = mViewGroupLayoutParams.height;
+        mChildOfContent.getViewTreeObserver().addOnGlobalLayoutListener(layout);
+    }
+
+    public void remove() {
+        mChildOfContent.getViewTreeObserver().removeOnGlobalLayoutListener(layout);
+        mViewGroupLayoutParams.height = originalHeight;
+        mChildOfContent.requestLayout();
     }
 
     private void possiblyResizeChildOfContent() {
+        if (!mActivity.isVisible()) return;
         int usableHeightNow = computeUsableHeight();
         if (usableHeightNow != mUsableHeightPrevious) {
             int usableHeightSansKeyboard = mChildOfContent.getRootView().getHeight();

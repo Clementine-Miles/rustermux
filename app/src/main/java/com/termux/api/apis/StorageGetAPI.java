@@ -1,121 +1,177 @@
 package com.termux.api.apis;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.widget.Toast;
 
-import androidx.annotation.Nullable;
-
+import com.termux.R;
 import com.termux.api.TermuxAPIConstants;
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
-import com.termux.shared.errors.Error;
-import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.termux.file.TermuxFileUtils;
 
-import java.io.FileOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.concurrent.CompletableFuture;
 
-public class StorageGetAPI {
-
+/** Imports one user-selected document without exposing a general storage permission. */
+public final class StorageGetAPI {
     private static final String FILE_EXTRA = TermuxAPIConstants.API_NAMESPACE + ".storage.file";
-
     private static final String LOG_TAG = "StorageGetAPI";
 
-    public static void onReceive(TermuxApiReceiver apiReceiver, final Context context, final Intent intent) {
-        Logger.logDebug(LOG_TAG, "onReceive");
+    private StorageGetAPI() {}
 
-        ResultReturner.returnData(apiReceiver, intent, out -> {
-            final String fileExtra = intent.getStringExtra("file");
-            if (fileExtra == null || fileExtra.isEmpty()) {
-                out.println("ERROR: " + "File path not passed");
+    public static void onReceive(TermuxApiReceiver receiver, Context context, Intent intent) {
+        ResultReturner.returnData(receiver, intent, out -> {
+            try {
+                String requested = intent.getStringExtra("file");
+                if (requested == null || requested.isEmpty() || !new File(requested).isAbsolute()) {
+                    throw new IOException("File path not passed");
+                }
 
-                return;
+                File file = new File(requested).getCanonicalFile();
+                if (!canSaveTo(file.toPath())) {
+                    throw new IOException("Output file or parent directory is not writable");
+                }
+                Intent picker = new Intent(context, StorageActivity.class)
+                    .putExtra(FILE_EXTRA, file.getPath()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(picker);
+            } catch (IOException exception) {
+                out.println("ERROR: " + exception.getMessage());
+                throw exception;
+            } catch (ActivityNotFoundException | SecurityException exception) {
+                out.println("ERROR: Android could not open the storage picker");
+                throw exception;
             }
-
-            // Get canonical path of fileExtra
-            String filePath = TermuxFileUtils.getCanonicalPath(fileExtra, null, true);
-            String fileParentDirPath = FileUtils.getFileDirname(filePath);
-            Logger.logVerbose(LOG_TAG, "filePath=\"" + filePath + "\", fileParentDirPath=\"" + fileParentDirPath + "\"");
-
-            Error error = FileUtils.checkMissingFilePermissions("file parent directory", fileParentDirPath, "rw-", true);
-            if (error != null) {
-                out.println("ERROR: " + error.getErrorLogString());
-                return;
-            }
-
-            Intent intent1 = new Intent(context, StorageActivity.class);
-            intent1.putExtra(FILE_EXTRA, filePath);
-            intent1.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent1);
         });
     }
 
     public static class StorageActivity extends Activity {
-
-        private String outputFile;
-
-        private static final String LOG_TAG = "StorageActivity";
+        private static final int PICK_FILE = 1;
+        private static final String COPYING = "storage-get-copying";
+        private CompletableFuture<Boolean> copy;
 
         @Override
-        protected void onCreate(@Nullable Bundle savedInstanceState) {
-            Logger.logDebug(LOG_TAG, "onCreate");
-
+        protected void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
-        }
-
-        @Override
-        public void onResume() {
-            Logger.logVerbose(LOG_TAG, "onResume");
-
-            super.onResume();
-            outputFile = getIntent().getStringExtra(FILE_EXTRA);
-
-            // ACTION_OPEN_DOCUMENT is the intent to choose a file via the system's file browser.
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-
-            // Filter to only show results that can be "opened", such as a
-            // file (as opposed to a list of contacts or timezones)
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-
-            intent.setType("*/*");
-
-            startActivityForResult(intent, 42);
-        }
-
-        @Override
-        protected void onActivityResult(int requestCode, int resultCode, Intent resultData) {
-            Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode);
-
-            super.onActivityResult(requestCode, resultCode, resultData);
-            if (resultCode == RESULT_OK) {
-                Uri data = resultData.getData();
-                try {
-                    try (InputStream in = getContentResolver().openInputStream(data)) {
-                        try (OutputStream out = new FileOutputStream(outputFile)) {
-                            byte[] buffer = new byte[8192];
-                            while (true) {
-                                int read = in.read(buffer);
-                                if (read <= 0) {
-                                    break;
-                                } else {
-                                    out.write(buffer, 0, read);
-                                }
-                            }
-                        }
-                    }
-                } catch (IOException e) {
-                    Logger.logStackTraceWithMessage(LOG_TAG, "Error copying " + data + " to " + outputFile, e);
-                }
+            Object pendingCopy = getLastNonConfigurationInstance();
+            if (pendingCopy instanceof CompletableFuture<?>) {
+                @SuppressWarnings("unchecked")
+                CompletableFuture<Boolean> retainedCopy = (CompletableFuture<Boolean>) pendingCopy;
+                watchCopy(retainedCopy);
+                return;
             }
+            if (savedInstanceState != null) {
+                if (savedInstanceState.getBoolean(COPYING)) finishCopy(false);
+                return;
+            }
+
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try {
+                startActivityForResult(picker, PICK_FILE);
+            } catch (ActivityNotFoundException | SecurityException exception) {
+                finishCopy(false);
+            }
+        }
+
+        @Override
+        protected void onSaveInstanceState(Bundle state) {
+            super.onSaveInstanceState(state);
+            state.putBoolean(COPYING, copy != null);
+        }
+
+        @Override
+        public Object onRetainNonConfigurationInstance() {
+            return copy;
+        }
+
+        @Override
+        protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+            super.onActivityResult(requestCode, resultCode, result);
+            if (requestCode != PICK_FILE) return;
+
+            Uri uri = resultCode == RESULT_OK && result != null ? result.getData() : null;
+            if (uri == null) {
+                finish();
+                return;
+            }
+            String output = getIntent().getStringExtra(FILE_EXTRA);
+            if (output == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+                finishCopy(false);
+                return;
+            }
+
+            ContentResolver resolver = getContentResolver();
+            CompletableFuture<Boolean> pendingCopy = new CompletableFuture<>();
+            watchCopy(pendingCopy);
+            new Thread(() -> {
+                try (InputStream input = resolver.openInputStream(uri)) {
+                    if (input == null) throw new IOException("Document provider did not open the file");
+                    saveDocument(input, new File(output).toPath());
+                } catch (IOException | IllegalArgumentException | SecurityException | UnsupportedOperationException exception) {
+                    Logger.logError(LOG_TAG, "Could not import the selected document: "
+                        + exception.getClass().getSimpleName());
+                    pendingCopy.complete(false);
+                    return;
+                }
+                pendingCopy.complete(true);
+            }, "storage-get-copy").start();
+        }
+
+        private void watchCopy(CompletableFuture<Boolean> pendingCopy) {
+            copy = pendingCopy;
+            pendingCopy.thenAccept(success -> runOnUiThread(() -> {
+                if (!isDestroyed() && !isFinishing()) finishCopy(success);
+            }));
+        }
+
+        private void finishCopy(boolean success) {
+            if (!success) Toast.makeText(this, R.string.storage_get_copy_failed, Toast.LENGTH_LONG).show();
             finish();
         }
-
     }
 
+    private static boolean canSaveTo(Path target) {
+        Path directory = target.getParent();
+        if (directory == null || !Files.isDirectory(directory) || !Files.isWritable(directory)) return false;
+        return !Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+            || (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.isWritable(target));
+    }
+
+    /** Publish the selected contents only after the entire provider stream was copied. */
+    static void saveDocument(InputStream input, Path target) throws IOException {
+        if (!canSaveTo(target)) throw new IOException("Output file or parent directory is not writable");
+        Path temporary = Files.createTempFile(target.getParent(), ".storage-get-", ".tmp");
+        try {
+            try (OutputStream output = Files.newOutputStream(temporary)) {
+                input.transferTo(output);
+            }
+            if (!canSaveTo(target)) throw new IOException("Output file is no longer writable");
+            if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                // Creation masks permissions through the process umask. Keep the incomplete
+                // file private and apply the destination's permissions just before publishing.
+                Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(target, LinkOption.NOFOLLOW_LINKS));
+            }
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException failure) {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
 }

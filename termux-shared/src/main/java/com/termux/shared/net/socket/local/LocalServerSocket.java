@@ -100,7 +100,7 @@ public class LocalServerSocket implements Closeable {
         JniResult result = LocalSocketManager.createServerSocket(mLocalSocketRunConfig.getLogTitle() + " (server)",
             path.getBytes(StandardCharsets.UTF_8), backlog);
         if (result == null || result.retval != 0) {
-            return LocalSocketErrno.ERRNO_CREATE_SERVER_SOCKET_FAILED.getError(mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
+            return LocalSocketErrno.ERRNO_CREATE_SERVER_SOCKET_FAILED.getError(JniResult.asIOException("create server socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
 
         int fd = result.intData;
@@ -165,7 +165,7 @@ public class LocalServerSocket implements Closeable {
         if (fd >= 0) {
             JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (server)", fd);
             if (result == null || result.retval != 0) {
-                throw new IOException(JniResult.getErrorString(result));
+                throw JniResult.asIOException("close socket", result);
             }
             // Update fd to signify that server socket has been closed
             mLocalSocketRunConfig.setFD(-1);
@@ -198,7 +198,7 @@ public class LocalServerSocket implements Closeable {
             JniResult result = LocalSocketManager.accept(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
             if (result == null || result.retval != 0) {
                 mLocalSocketManager.onError(
-                    LocalSocketErrno.ERRNO_ACCEPT_CLIENT_SOCKET_FAILED.getError(mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
+                    LocalSocketErrno.ERRNO_ACCEPT_CLIENT_SOCKET_FAILED.getError(JniResult.asIOException("accept client socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
                 continue;
             }
 
@@ -213,7 +213,7 @@ public class LocalServerSocket implements Closeable {
             result = LocalSocketManager.getPeerCred(mLocalSocketRunConfig.getLogTitle() + " (client)", clientFD, peerCred);
             if (result == null || result.retval != 0) {
                 mLocalSocketManager.onError(
-                    LocalSocketErrno.ERRNO_GET_CLIENT_SOCKET_PEER_UID_FAILED.getError(mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
+                    LocalSocketErrno.ERRNO_GET_CLIENT_SOCKET_PEER_UID_FAILED.getError(JniResult.asIOException("get client socket peer uid failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
                 LocalClientSocket.closeClientSocket(mLocalSocketManager, clientFD);
                 continue;
             }
@@ -281,7 +281,7 @@ public class LocalServerSocket implements Closeable {
 
                         // Start new thread for client logic and pass control to ILocalSocketManager implementation
                         mLocalSocketManager.onClientAccepted(clientSocket);
-                    } catch (Throwable t) {
+                    } catch (RuntimeException t) {
                         mLocalSocketManager.onError(clientSocket,
                             LocalSocketErrno.ERRNO_CLIENT_SOCKET_LISTENER_FAILED_WITH_EXCEPTION.getError(t, mLocalSocketRunConfig.getTitle(), t.getMessage()));
                         if (clientSocket != null)

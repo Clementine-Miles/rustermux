@@ -1,17 +1,21 @@
 package com.termux.app;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 
 import com.termux.api.util.ResultReturner;
 import com.termux.app.api.TermuxApiCommands;
+import com.termux.app.api.file.FileReceiverActivity;
 import com.termux.shared.errors.Error;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.file.TermuxFileUtils;
-import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
-import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
+import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TermuxConfig;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
 import com.termux.shared.termux.theme.TermuxThemeUtils;
@@ -19,6 +23,8 @@ import com.termux.shared.termux.theme.TermuxThemeUtils;
 public class TermuxApplication extends Application {
 
     private static final String LOG_TAG = "TermuxApplication";
+    private boolean reloadRunning;
+    private boolean reloadAgain;
 
     public void onCreate() {
         super.onCreate();
@@ -34,13 +40,8 @@ public class TermuxApplication extends Application {
         Logger.logDebug("Starting Application");
         ResultReturner.setContext(context);
 
-        // Initialize the app-wide configuration snapshot.
-        TermuxAppSharedProperties properties = TermuxAppSharedProperties.init(context);
-
-        // Init app wide shell manager
-
-        // Set NightMode.APP_NIGHT_MODE
-        TermuxThemeUtils.setAppNightMode(properties.getNightMode());
+        TermuxThemeUtils.setAppNightMode(context);
+        configureReload(context);
 
         // Check and create termux files directory. If failed to access it like in case of secondary
         // user or external sd card installation, then don't run files directory related code
@@ -63,21 +64,58 @@ public class TermuxApplication extends Application {
             Logger.logErrorExtended(LOG_TAG, "Termux files directory is not accessible\n" + error);
         }
 
-        // Init TermuxShellEnvironment constants and caches after everything has been setup including termux-am-socket server
-        TermuxShellEnvironment.init(this);
-
         if (isTermuxFilesDirectoryAccessible) {
             TermuxShellEnvironment.writeEnvironmentToFile(this);
         }
+    }
+
+    private void configureReload(Context context) {
+        TermuxConfig config = TermuxConfig.get(context);
+        final TermuxConfig.Snapshot[] applied = { config.snapshot() };
+        FileReceiverActivity.updateFileReceiverActivityComponentsState(context);
+        config.addObserver(() -> {
+            TermuxConfig.Snapshot current = config.snapshot();
+            TermuxConfig.Snapshot previous = applied[0];
+            applied[0] = current;
+            Logger.setLogLevel(null, current.get(ConfigKeys.LOG_LEVEL));
+            TermuxThemeUtils.setAppNightMode(current.get(ConfigKeys.NIGHT_MODE));
+            if (!previous.get(ConfigKeys.FILE_SHARE_DISABLED).equals(current.get(ConfigKeys.FILE_SHARE_DISABLED))
+                || !previous.get(ConfigKeys.FILE_VIEW_DISABLED).equals(current.get(ConfigKeys.FILE_VIEW_DISABLED))) {
+                FileReceiverActivity.updateFileReceiverActivityComponentsState(context);
+            }
+        });
+        context.registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ignored, Intent intent) {
+                if (!"storage".equals(intent.getStringExtra(TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY.EXTRA_RELOAD_STYLE))) {
+                    reloadConfiguration(context, config);
+                }
+            }
+        }, new IntentFilter(TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY.ACTION_RELOAD_STYLE), Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    private void reloadConfiguration(Context context, TermuxConfig config) {
+        if (reloadRunning) {
+            reloadAgain = true;
+            return;
+        }
+        reloadRunning = true;
+        config.reloadAsync(success -> {
+            reloadRunning = false;
+            String diagnostic = config.diagnostic();
+            if (diagnostic != null) Logger.logErrorAndShowToast(context, LOG_TAG, diagnostic);
+            if (reloadAgain) {
+                reloadAgain = false;
+                reloadConfiguration(context, config);
+            }
+        });
     }
 
     public static void setLogConfig(Context context) {
         Logger.setDefaultLogTag(TermuxConstants.TERMUX_APP_NAME);
 
         // Apply the configured log level without writing the configuration.
-        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
-        if (preferences == null) return;
-        Logger.setLogLevel(null, preferences.getLogLevel());
+        Logger.setLogLevel(null, TermuxConfig.get(context).snapshot().get(ConfigKeys.LOG_LEVEL));
     }
 
 }

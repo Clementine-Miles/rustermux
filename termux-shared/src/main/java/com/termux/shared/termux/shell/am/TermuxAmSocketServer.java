@@ -2,21 +2,14 @@ package com.termux.shared.termux.shell.am;
 
 import android.content.Context;
 
-import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 
-import com.termux.shared.errors.Error;
-import com.termux.shared.logger.Logger;
-import com.termux.shared.net.socket.local.LocalClientSocket;
-import com.termux.shared.net.socket.local.LocalServerSocket;
 import com.termux.shared.net.socket.local.LocalSocketManager;
 import com.termux.shared.shell.am.AmSocketServerRunConfig;
 import com.termux.shared.shell.am.AmSocketServer;
 import com.termux.shared.termux.TermuxConstants;
-import com.termux.shared.termux.crash.TermuxCrashUtils;
-import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
-import com.termux.shared.termux.shell.command.environment.TermuxAppShellEnvironment;
+import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TermuxConfig;
 
 /**
  * A wrapper for {@link AmSocketServer} for termux-app usage.
@@ -39,7 +32,7 @@ import com.termux.shared.termux.shell.command.environment.TermuxAppShellEnvironm
  * Restart the app process after changing this setting.
  *
  * The current state of the server can be checked with the
- * {@link TermuxAppShellEnvironment#ENV_TERMUX_APP__AM_SOCKET_SERVER_ENABLED} env variable, which is exported
+ * {@code TERMUX_APP__AM_SOCKET_SERVER_ENABLED} env variable, which is exported
  * for all shell sessions and tasks.
  *
  * https://github.com/termux/termux-am-socket
@@ -54,104 +47,22 @@ public class TermuxAmSocketServer {
     /** The static instance for the {@link TermuxAmSocketServer} {@link LocalSocketManager}. */
     private static LocalSocketManager termuxAmSocketServer;
 
-    /** Whether {@link TermuxAmSocketServer} is enabled and running or not. */
-    @Keep
-    protected static Boolean TERMUX_APP_AM_SOCKET_SERVER_ENABLED;
-
-    /**
-     * Setup the {@link AmSocketServer} {@link LocalServerSocket} and start listening for
-     * new {@link LocalClientSocket} if enabled.
-     *
-     * @param context The {@link Context} for {@link LocalSocketManager}.
-     */
-    public static void setupTermuxAmSocketServer(@NonNull Context context) {
-        // Start termux-am-socket server if enabled by user
-        boolean enabled = false;
-        if (TermuxAppSharedProperties.getProperties().shouldRunTermuxAmSocketServer()) {
-            Logger.logDebug(LOG_TAG, "Starting " + TITLE + " socket server since its enabled");
-            start(context);
-            if (termuxAmSocketServer != null && termuxAmSocketServer.isRunning()) {
-                enabled = true;
-                Logger.logDebug(LOG_TAG, TITLE + " socket server successfully started");
-            }
-        } else {
-            Logger.logDebug(LOG_TAG, "Not starting " + TITLE + " socket server since its not enabled");
-        }
-
-        // Once termux-app has started, the server state must not be changed since the variable is
-        // exported in shell sessions and tasks and if state is changed, then env of older shells will
-        // retain invalid value. User should force stop the app to update state after changing prop.
-        TERMUX_APP_AM_SOCKET_SERVER_ENABLED = enabled;
-        TermuxAppShellEnvironment.updateTermuxAppAMSocketServerEnabled(context);
-    }
-
-    /**
-     * Create the {@link AmSocketServer} {@link LocalServerSocket} and start listening for new {@link LocalClientSocket}.
-     */
-    public static synchronized void start(@NonNull Context context) {
-        stop();
-
-        AmSocketServerRunConfig amSocketServerRunConfig = new AmSocketServerRunConfig(TITLE,
+    /** Apply the process-restart-only bridge setting. */
+    public static synchronized void setupTermuxAmSocketServer(@NonNull Context context) {
+        if (termuxAmSocketServer != null || !TermuxConfig.get(context).snapshot().get(ConfigKeys.AM_SOCKET)) return;
+        AmSocketServerRunConfig runConfig = new AmSocketServerRunConfig(TITLE,
             TermuxConstants.TERMUX_APP.TERMUX_AM_SOCKET_FILE_PATH, new TermuxAmSocketServerClient());
-
-        termuxAmSocketServer = AmSocketServer.start(context, amSocketServerRunConfig);
+        termuxAmSocketServer = AmSocketServer.start(context, runConfig);
     }
 
-    /**
-     * Stop the {@link AmSocketServer} {@link LocalServerSocket} and stop listening for new {@link LocalClientSocket}.
-     */
-    public static synchronized void stop() {
-        if (termuxAmSocketServer != null) {
-            Error error = termuxAmSocketServer.stop();
-            if (error != null) {
-                termuxAmSocketServer.onError(error);
-            }
-            termuxAmSocketServer = null;
-        }
-    }
-    
-    /**
-     * Update the state of the {@link AmSocketServer} {@link LocalServerSocket} depending on current
-     * value of terminal.am-socket.
-     */
-    public static synchronized void updateState(@NonNull Context context) {
-        TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
-        if (properties.shouldRunTermuxAmSocketServer()) {
-            if (termuxAmSocketServer == null) {
-                Logger.logDebug(LOG_TAG, "updateState: Starting " + TITLE + " socket server");
-                start(context);
-            }
-        } else {
-            if (termuxAmSocketServer != null) {
-                Logger.logDebug(LOG_TAG, "updateState: Disabling " + TITLE + " socket server");
-                stop();
-            }
-        }
-    }
-    
-    /**
-     * Get {@link #termuxAmSocketServer}.
-     */
-    public static synchronized LocalSocketManager getTermuxAmSocketServer() {
-        return termuxAmSocketServer;
-    }
-
-    public static Boolean getTermuxAppAMSocketServerEnabled() {
-        return TERMUX_APP_AM_SOCKET_SERVER_ENABLED;
+    public static synchronized boolean isRunning() {
+        return termuxAmSocketServer != null && termuxAmSocketServer.isRunning();
     }
 
     /** Enhanced implementation for {@link AmSocketServer.AmSocketServerClient} for {@link TermuxAmSocketServer}. */
     public static class TermuxAmSocketServerClient extends AmSocketServer.AmSocketServerClient {
 
         public static final String LOG_TAG = "TermuxAmSocketServerClient";
-
-        @Nullable
-        @Override
-        public Thread.UncaughtExceptionHandler getLocalSocketManagerClientThreadUEH(
-            @NonNull LocalSocketManager localSocketManager) {
-            // Use termux crash handler for socket listener thread just like used for main app process thread.
-            return TermuxCrashUtils.getCrashHandler(localSocketManager.getContext());
-        }
 
         @Override
         protected String getLogTag() {

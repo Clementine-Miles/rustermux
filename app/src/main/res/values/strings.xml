@@ -19,6 +19,7 @@
     <string name="bootstrap_prefix_damaged">The existing package environment at %1$s is incomplete. Your packages and home directory were preserved. Repair the existing environment or restore a backup, then try again.</string>
     <string name="bootstrap_error_abort">Abort</string>
     <string name="bootstrap_error_try_again">Try again</string>
+    <string name="storage_links_error">Unable to update storage links</string>
     <string name="bootstrap_error_not_primary_user_message">&TERMUX_APP_NAME; can only be run as the primary user.
         \nBootstrap binaries compiled for &TERMUX_APP_NAME; have hardcoded $PREFIX path and cannot be installed
         under any path other than:\n%1$s.</string>
@@ -102,9 +103,7 @@
     <string name="action_open_help">Help</string>
     <string name="action_open_settings">Settings</string>
 
-    <string name="action_export_terminal_report">Export terminal report</string>
-    <string name="msg_generating_report">Generating Report</string>
-    <string name="msg_add_termux_debug_info">Include detailed diagnostic information in the report?</string>
+    <string name="action_diagnostics">Diagnostics</string>
 
     <!-- Termux Notifications -->
     <string name="notification_action_exit">Exit</string>

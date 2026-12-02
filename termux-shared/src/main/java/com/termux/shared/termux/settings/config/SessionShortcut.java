@@ -4,7 +4,11 @@ import android.view.KeyEvent;
 
 import androidx.annotation.Nullable;
 
+import java.io.IOException;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 
 /** A key chord shared by TOML validation and the native session controls. */
 public final class SessionShortcut {
@@ -27,6 +31,34 @@ public final class SessionShortcut {
         if (value.isEmpty()) return true;
         SessionShortcut shortcut = parse(value);
         return shortcut != null && (!activation || Integer.bitCount(shortcut.modifiers) >= 2);
+    }
+
+    static void validateBindings(TermuxConfig.Snapshot snapshot) throws IOException {
+        Map<SessionShortcut, String> byChord = new HashMap<>();
+        for (ConfigKeys.Key<?> key : ConfigKeys.SCHEMA.values()) {
+            if (!key.path.startsWith("shortcuts.")) continue;
+            SessionShortcut shortcut = parse((String) snapshot.get(key));
+            if (shortcut == null) continue;
+            if (shortcut.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                throw new IOException(key.path + " uses Escape, which exits session controls.");
+            }
+            String previous = byChord.putIfAbsent(shortcut, key.path);
+            if (previous != null) {
+                throw new IOException(key.path + " conflicts with " + previous + ".");
+            }
+        }
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (!(other instanceof SessionShortcut)) return false;
+        SessionShortcut shortcut = (SessionShortcut) other;
+        return keyCode == shortcut.keyCode && character == shortcut.character && modifiers == shortcut.modifiers;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(keyCode, character, modifiers);
     }
 
     @Nullable

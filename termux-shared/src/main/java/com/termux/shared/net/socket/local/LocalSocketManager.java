@@ -75,15 +75,16 @@ public class LocalSocketManager {
                 Logger.logDebug(LOG_TAG, "Loading \"" + LOCAL_SOCKET_LIBRARY + "\" library");
                 System.loadLibrary(LOCAL_SOCKET_LIBRARY);
                 localSocketLibraryLoaded = true;
-            } catch (Throwable t) {
+            } catch (UnsatisfiedLinkError | SecurityException t) {
                 Error error = LocalSocketErrno.ERRNO_START_LOCAL_SOCKET_LIB_LOAD_FAILED_WITH_EXCEPTION.getError(t, LOCAL_SOCKET_LIBRARY,  t.getMessage());
                 Logger.logErrorExtended(LOG_TAG, error.getErrorLogString());
                 return error;
             }
         }
 
-        mIsRunning = true;
-        return mServerSocket.start();
+        Error failure = mServerSocket.start();
+        mIsRunning = failure == null;
+        return failure;
     }
 
     /**
@@ -100,11 +101,6 @@ public class LocalSocketManager {
 
 
 
-
-    /*
-     Note: Exceptions thrown from JNI must be caught with Throwable class instead of Exception,
-     otherwise exception will be sent to UncaughtExceptionHandler of the thread.
-    */
 
     /**
      * Creates an AF_UNIX/SOCK_STREAM local server socket at {@code path}, with the specified backlog.
@@ -123,13 +119,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult createServerSocket(@NonNull String serverTitle, @NonNull byte[] path, int backlog) {
-        try {
-            return createServerSocketNative(serverTitle, path, backlog);
-        } catch (Throwable t) {
-            String message = "Exception in createServerSocketNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return createServerSocketNative(serverTitle, path, backlog);
     }
 
     /**
@@ -142,13 +132,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult closeSocket(@NonNull String serverTitle, int fd) {
-        try {
-            return closeSocketNative(serverTitle, fd);
-        } catch (Throwable t) {
-            String message = "Exception in closeSocketNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return closeSocketNative(serverTitle, fd);
     }
 
     /**
@@ -162,13 +146,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult accept(@NonNull String serverTitle, int fd) {
-        try {
-            return acceptNative(serverTitle, fd);
-        } catch (Throwable t) {
-            String message = "Exception in acceptNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return acceptNative(serverTitle, fd);
     }
 
     /**
@@ -190,13 +168,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult read(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline) {
-        try {
-            return readNative(serverTitle, fd, data, deadline);
-        } catch (Throwable t) {
-            String message = "Exception in readNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return readNative(serverTitle, fd, data, deadline);
     }
 
     /**
@@ -214,13 +186,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult send(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline) {
-        try {
-            return sendNative(serverTitle, fd, data, deadline);
-        } catch (Throwable t) {
-            String message = "Exception in sendNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return sendNative(serverTitle, fd, data, deadline);
     }
 
     /**
@@ -233,13 +199,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult available(@NonNull String serverTitle, int fd) {
-        try {
-            return availableNative(serverTitle, fd);
-        } catch (Throwable t) {
-            String message = "Exception in availableNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return availableNative(serverTitle, fd);
     }
 
     /**
@@ -253,13 +213,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult setSocketReadTimeout(@NonNull String serverTitle, int fd, int timeout) {
-        try {
-            return setSocketReadTimeoutNative(serverTitle, fd, timeout);
-        } catch (Throwable t) {
-            String message = "Exception in setSocketReadTimeoutNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return setSocketReadTimeoutNative(serverTitle, fd, timeout);
     }
 
     /**
@@ -273,13 +227,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult setSocketSendTimeout(@NonNull String serverTitle, int fd, int timeout) {
-        try {
-            return setSocketSendTimeoutNative(serverTitle, fd, timeout);
-        } catch (Throwable t) {
-            String message = "Exception in setSocketSendTimeoutNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return setSocketSendTimeoutNative(serverTitle, fd, timeout);
     }
 
     /**
@@ -293,13 +241,7 @@ public class LocalSocketManager {
      */
     @Nullable
     public static JniResult getPeerCred(@NonNull String serverTitle, int fd, PeerCred peerCred) {
-        try {
-            return getPeerCredNative(serverTitle, fd, peerCred);
-        } catch (Throwable t) {
-            String message = "Exception in getPeerCredNative()";
-            Logger.logStackTraceWithMessage(LOG_TAG, message, t);
-            return new JniResult(message, t);
-        }
+        return getPeerCredNative(serverTitle, fd, peerCred);
     }
 
 
@@ -405,29 +347,6 @@ public class LocalSocketManager {
 
         return logString.toString();
     }
-
-    /** Get an error markdown {@link String} for the {@link LocalSocketManager}. */
-    public static String getErrorMarkdownString(@NonNull Error error,
-                                                @NonNull LocalSocketRunConfig localSocketRunConfig,
-                                                @Nullable LocalClientSocket clientSocket) {
-        StringBuilder markdownString = new StringBuilder();
-
-        markdownString.append(error.getErrorMarkdownString());
-        markdownString.append("\n##\n\n\n");
-
-        markdownString.append(localSocketRunConfig.getMarkdownString());
-
-        if (clientSocket != null) {
-            markdownString.append("\n\n\n");
-            markdownString.append(clientSocket.getMarkdownString());
-        }
-
-        return markdownString.toString();
-    }
-
-
-
-
 
     @Nullable private static native JniResult createServerSocketNative(@NonNull String serverTitle, @NonNull byte[] path, int backlog);
 

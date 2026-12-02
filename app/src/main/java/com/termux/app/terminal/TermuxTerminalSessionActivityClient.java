@@ -20,6 +20,7 @@ import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.app.TermuxService;
 import com.termux.shared.termux.terminal.io.BellHandler;
 import com.termux.shared.logger.Logger;
+import com.termux.shared.termux.settings.config.ConfigKeys;
 import com.termux.terminal.TerminalColors;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
@@ -36,7 +37,6 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     private SoundPool mBellSoundPool;
 
     private int mBellSoundId;
-    private Integer appliedCursorStyle;
 
     private static final String LOG_TAG = "TermuxTerminalSessionActivityClient";
 
@@ -128,7 +128,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public void onBell(@NonNull TerminalSession session) {
         if (!mActivity.isVisible()) return;
 
-        switch (mActivity.getProperties().getBellBehaviour()) {
+        switch (mActivity.configuration().get(ConfigKeys.BELL)) {
             case "vibrate":
                 BellHandler.getInstance(mActivity).doBell();
                 break;
@@ -201,31 +201,31 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     private void notifyOfSessionChange() {
         TerminalSession session = mActivity.getCurrentSession();
-        if (session != null && !mActivity.getProperties().areTerminalSessionChangeToastsDisabled()) {
-            String name = TextUtils.isEmpty(session.mSessionName) ? session.getTitle() : session.mSessionName;
+        if (session != null && mActivity.configuration().get(ConfigKeys.SHOW_SESSION_TOAST)) {
+            TermuxService service = mActivity.getTermuxService();
+            String name = service == null ? null : service.getSessionName(session.mHandle);
+            if (TextUtils.isEmpty(name)) name = session.getTitle();
             if (!TextUtils.isEmpty(name)) mActivity.showToast(name, false);
         }
     }
 
     @SuppressLint("InflateParams")
     public void renameSession(TerminalSession session) {
-        if (session == null) return;
-        TextInputDialogUtils.textInput(mActivity, R.string.title_rename_session, session.mSessionName,
-            R.string.action_rename_session_confirm, name -> {
-                TermuxService service = mActivity.getTermuxService();
-                if (service != null) service.renameSession(session.mHandle, name);
-            }, -1, null, -1, null, null);
+        TermuxService service = mActivity.getTermuxService();
+        if (session == null || service == null) return;
+        TextInputDialogUtils.textInput(mActivity, R.string.title_rename_session, service.getSessionName(session.mHandle),
+            R.string.action_rename_session_confirm, name -> service.renameSession(session.mHandle, name),
+            -1, null, -1, null, null);
     }
 
     private void checkForFontAndColors() {
         checkForColors();
         checkForFont();
-        checkForCursorStyle();
     }
 
     private void checkForColors() {
         int[] previousColors = TerminalColors.COLOR_SCHEME.mDefaultColors.clone();
-        mAppearance.applyColorScheme(TerminalColors.COLOR_SCHEME);
+        mAppearance.applyColorScheme(TerminalColors.COLOR_SCHEME, mActivity.configuration());
 
         TermuxService service = mActivity.getTermuxService();
         if (service != null && !Arrays.equals(previousColors, TerminalColors.COLOR_SCHEME.mDefaultColors)) {
@@ -239,24 +239,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     private void checkForFont() {
-        mActivity.getTerminalView().setTypeface(mAppearance.loadFont());
-    }
-
-    private void checkForCursorStyle() {
-        Integer style = getTerminalCursorStyle();
-        if (appliedCursorStyle == null) {
-            appliedCursorStyle = style;
-            return;
-        }
-        if (appliedCursorStyle.equals(style)) return;
-        appliedCursorStyle = style;
-        TermuxService service = mActivity.getTermuxService();
-        if (service == null) return;
-        for (SessionRegistry.SessionInfo info : service.getSessions()) {
-            TerminalSession session = service.getTerminal(info.id);
-            if (session != null && session.getEmulator() != null) session.getEmulator().setCursorStyle();
-        }
-        mActivity.getTerminalView().invalidate();
+        mActivity.getTerminalView().setTypeface(mAppearance.loadFont(mActivity.configuration()));
     }
 
     private static void refreshSessionColors(@Nullable TerminalSession session) {

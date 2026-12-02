@@ -2,6 +2,8 @@ package com.termux.shared.termux.settings.config;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.termux.shared.termux.TermuxConstants;
 
@@ -32,6 +34,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** One authoritative user configuration, with immutable snapshots for its consumers. */
@@ -44,15 +51,18 @@ public final class TermuxConfig {
     private final Path file;
     private final Path lastGoodFile;
     private final TomlDocument template;
+    private final String bundledWarning;
     private final Supplier<LegacySettings> migration;
     private final Snapshot defaults;
-    private final Map<ConfigKeys.Key<?>, Object> transientOverrides = new LinkedHashMap<>();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(task ->
+        new Thread(task, "configuration-io"));
+    private final List<Runnable> observers = new CopyOnWriteArrayList<>();
 
-    private Snapshot saved;
     private boolean hasLoadedSavedConfig;
     private boolean migrationPerformed;
     private volatile Snapshot current;
     private volatile String diagnostic;
+    private volatile long reloadGeneration;
 
     public static synchronized TermuxConfig get(Context context) {
         if (instance == null) {
@@ -83,19 +93,24 @@ public final class TermuxConfig {
         this.lastGoodFile = lastGoodFile;
         this.migration = migration;
         TomlDocument document = null;
-        Snapshot initial = new Snapshot(new LinkedHashMap<>());
+        Snapshot initial = new Snapshot(Collections.emptyMap());
         if (bundled != null) {
             try {
                 document = new TomlDocument(bundled);
                 if (!document.parsed.contains(ConfigKeys.VERSION.path)) throw new IOException("Missing bundled version.");
-                initial = decode(document, initial, true).snapshot;
+                Snapshot bundledValues = decode(document, initial, true).snapshot;
+                for (ConfigKeys.Key<?> key : ConfigKeys.SCHEMA.values()) {
+                    if (!Objects.equals(bundledValues.get(key), initial.get(key))) {
+                        throw new IOException("Bundled default disagrees with the schema: " + key.path);
+                    }
+                }
             } catch (IOException | RuntimeException e) {
                 document = null;
             }
         }
-        this.template = document;
+        this.bundledWarning = document == null ? "Bundled configuration unavailable; using compiled schema defaults." : null;
+        this.template = document == null ? minimalTemplate() : document;
         this.defaults = initial;
-        this.saved = initial;
         this.current = initial;
     }
 
@@ -113,11 +128,18 @@ public final class TermuxConfig {
         return diagnostic;
     }
 
+    /** Advances after a successful deliberate reload, including unchanged TOML with edited assets. */
+    public long reloadGeneration() {
+        return reloadGeneration;
+    }
+
+    /** Synchronous startup and host-test entry point. UI callers use reloadAsync. */
     public synchronized boolean reload() {
         try {
             String source;
             String migrationWarning = null;
             try {
+                if (Files.exists(file.getParent(), LinkOption.NOFOLLOW_LINKS)) requireConfigDirectory();
                 source = readFile(file);
             } catch (NoSuchFileException absent) {
                 Initialization initialized = initialize();
@@ -126,7 +148,7 @@ public final class TermuxConfig {
             }
             Validated result = decode(new TomlDocument(source), defaults, false);
             apply(result.snapshot, source);
-            diagnostic = joinWarnings(migrationWarning, result.warning);
+            diagnostic = joinWarnings(bundledWarning, joinWarnings(migrationWarning, result.warning));
             return true;
         } catch (IOException | RuntimeException e) {
             diagnostic = "Could not reload " + file + ". " + e.getMessage();
@@ -135,8 +157,46 @@ public final class TermuxConfig {
         }
     }
 
-    /** Edit one setting in place. A failed save leaves the source and active values intact. */
+    /** Reads and validates off the UI thread, in order with writes. */
+    public void reloadAsync(Consumer<Boolean> completion) {
+        execute(this::reload, completion, true);
+    }
+
+    /** Commits a UI edit only if that key is unchanged since the originating snapshot. */
+    public <T> void setAsync(ConfigKeys.Key<T> key, T expected, T value, Consumer<Boolean> completion) {
+        execute(() -> setIfCurrent(key, expected, value), completion, false);
+    }
+
+    public void addObserver(Runnable observer) {
+        observers.add(observer);
+    }
+
+    public void removeObserver(Runnable observer) {
+        observers.remove(observer);
+    }
+
+    private void execute(Supplier<Boolean> operation, Consumer<Boolean> completion, boolean reload) {
+        Handler main = new Handler(Looper.getMainLooper());
+        worker.execute(() -> {
+            boolean succeeded = operation.get();
+            main.post(() -> {
+                if (succeeded && reload) reloadGeneration++;
+                completion.accept(succeeded);
+                if (succeeded) for (Runnable observer : observers) observer.run();
+            });
+        });
+    }
+
+    /** Synchronous test entry point. UI callers use setAsync. */
     public synchronized <T> boolean set(ConfigKeys.Key<T> key, T value) {
+        return write(key, null, value);
+    }
+
+    synchronized <T> boolean setIfCurrent(ConfigKeys.Key<T> key, T expected, T value) {
+        return write(key, Objects.requireNonNull(expected), value);
+    }
+
+    private <T> boolean write(ConfigKeys.Key<T> key, T expected, T value) {
         T validValue = key.decoder.apply(value);
         if (key == ConfigKeys.VERSION || validValue == null) {
             diagnostic = "Invalid value for " + key.path + ".";
@@ -148,40 +208,22 @@ public final class TermuxConfig {
             try (FileChannel channel = lockChannel(); FileLock ignored = channel.lock()) {
                 String source = readFile(file);
                 TomlDocument existing = new TomlDocument(source);
-                if (existing.parsed.contains(ConfigKeys.VERSION.path)) {
-                    requireVersion(existing);
+                Snapshot onDisk = decode(existing, defaults, false).snapshot;
+                if (expected != null && !Objects.equals(expected, onDisk.get(key))) {
+                    throw new IOException(key.path + " changed since this edit began. Reload and try again.");
                 }
                 TomlDocument updated = existing.set(key, validValue);
                 Validated result = decode(updated, defaults, false);
                 if (!source.equals(updated.text)) install(file, updated.text, true, source);
                 else requireUnchanged(file, source);
                 apply(result.snapshot, updated.text);
-                diagnostic = result.warning;
+                diagnostic = joinWarnings(bundledWarning, result.warning);
                 return true;
             }
         } catch (IOException | RuntimeException e) {
             diagnostic = "Could not save " + key.path + " in " + file + ". " + e.getMessage();
             return false;
         }
-    }
-
-    /** A process-local override. Null clears it and restores the current saved value. */
-    public synchronized <T> boolean setTransient(ConfigKeys.Key<T> key, T value) {
-        T validValue = value == null ? null : key.decoder.apply(value);
-        if (key == ConfigKeys.VERSION || (value != null && validValue == null)) return false;
-        Map<ConfigKeys.Key<?>, Object> overrides = new LinkedHashMap<>(transientOverrides);
-        if (value == null) overrides.remove(key);
-        else overrides.put(key, validValue);
-        try {
-            validateFont(saved.overlaid(overrides));
-        } catch (IOException e) {
-            diagnostic = e.getMessage();
-            return false;
-        }
-        transientOverrides.clear();
-        transientOverrides.putAll(overrides);
-        publishSnapshot();
-        return true;
     }
 
     public File customFont(String path) {
@@ -198,15 +240,10 @@ public final class TermuxConfig {
         return home.resolve(path).normalize();
     }
 
-    private void publishSnapshot() {
-        current = saved.overlaid(transientOverrides);
-    }
-
     private void apply(Snapshot snapshot, String source) {
-        saved = snapshot;
+        if (!current.values.equals(snapshot.values)) current = snapshot;
         hasLoadedSavedConfig = true;
         migrationPerformed = true;
-        publishSnapshot();
         if (lastGoodFile != null) {
             try {
                 String previous;
@@ -225,17 +262,15 @@ public final class TermuxConfig {
     private void restoreLastGood() {
         if (hasLoadedSavedConfig || lastGoodFile == null) return;
         try {
-            saved = decode(new TomlDocument(readFile(lastGoodFile)), defaults, false).snapshot;
+            current = decode(new TomlDocument(readFile(lastGoodFile)), defaults, false).snapshot;
             hasLoadedSavedConfig = true;
             migrationPerformed = true;
-            publishSnapshot();
         } catch (IOException | RuntimeException ignored) {
             // Safe bundled values are available even if the previous configuration is unavailable.
         }
     }
 
     private Initialization initialize() throws IOException {
-        if (template == null) throw new IOException("Bundled default configuration is unavailable.");
         Files.createDirectories(home);
         createConfigDirectory(home.resolve(".config"));
         createConfigDirectory(file.getParent());
@@ -244,7 +279,7 @@ public final class TermuxConfig {
             try {
                 return new Initialization(readFile(file), null);
             } catch (NoSuchFileException absent) {
-                // The lock serializes editors and migration; publishing a new file also uses a no-replace link.
+                // The lock coordinates app writers. An independent editor need not take it.
             }
             boolean migrated = migrationPerformed || (lastGoodFile != null && Files.exists(lastGoodFile));
             LegacySettings legacy = migrated ? new LegacySettings() : migration.get();
@@ -258,6 +293,14 @@ public final class TermuxConfig {
                 return new Initialization(readFile(file), null);
             }
             return new Initialization(document.text, legacy.warning());
+        }
+    }
+
+    private static TomlDocument minimalTemplate() {
+        try {
+            return new TomlDocument("version = " + ConfigKeys.VERSION.fallback + "\n");
+        } catch (IOException impossible) {
+            throw new IllegalStateException("Compiled configuration version is invalid", impossible);
         }
     }
 
@@ -303,7 +346,9 @@ public final class TermuxConfig {
                 if (expected != null) requireUnchanged(target, expected);
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } else {
-                Files.createLink(target, temporary);
+                // Android's app sandbox prohibits hard links. This same-directory move
+                // checks the target and refuses an existing file in the filesystem provider.
+                Files.move(temporary, target);
             }
             try (FileChannel parent = FileChannel.open(target.getParent(), StandardOpenOption.READ)) {
                 parent.force(true);
@@ -358,6 +403,7 @@ public final class TermuxConfig {
             }
         }
         Snapshot snapshot = new Snapshot(values);
+        SessionShortcut.validateBindings(snapshot);
         if (!bundled) validateFont(snapshot);
         String warning = document.parsed.contains(ConfigKeys.VERSION.path) ? null : "Missing version; using version 1.";
         if (!unknown.isEmpty()) {
@@ -392,7 +438,7 @@ public final class TermuxConfig {
                 }
             }
         } catch (IOException e) {
-            throw new IOException("fonts.custom-path must point to a readable TrueType or OpenType font under the Termux home directory.");
+            throw new IOException("fonts.custom-path must point to a readable TrueType or OpenType font under the Termux home directory.", e);
         }
     }
 
@@ -427,12 +473,6 @@ public final class TermuxConfig {
             return (T) values.getOrDefault(key, key.fallback);
         }
 
-        private Snapshot overlaid(Map<ConfigKeys.Key<?>, Object> overrides) {
-            if (overrides.isEmpty()) return this;
-            Map<ConfigKeys.Key<?>, Object> merged = new LinkedHashMap<>(values);
-            merged.putAll(overrides);
-            return new Snapshot(merged);
-        }
     }
 
     private static final class Initialization {

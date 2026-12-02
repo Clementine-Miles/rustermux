@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -64,6 +65,7 @@ public class TermuxInstallerTest {
         assertThrows(IOException.class, () -> BootstrapInstallation.install(prefix, staging, Arrays.copyOf(archive, archive.length - 8)));
         assertEquals(BootstrapInstallation.State.EMPTY, BootstrapInstallation.inspect(prefix));
         assertTrue(Files.exists(config.resolve("termux.env.tmp")));
+        assertFalse(Files.exists(staging));
 
         BootstrapInstallation.install(prefix, staging, archive);
         assertEquals(BootstrapInstallation.State.INITIALIZED, BootstrapInstallation.inspect(prefix));
@@ -88,6 +90,28 @@ public class TermuxInstallerTest {
             () -> BootstrapInstallation.install(prefix, staging, archive("bash←bin/sh\n")));
         assertEquals(3, Files.readAllBytes(status)[0]);
         assertFalse(Files.exists(staging));
+    }
+
+    @Test public void extractsAndPublishesThePinnedAarch64Bootstrap() throws IOException {
+        Path root = root();
+        Path prefix = root.resolve("usr");
+        Path staging = root.resolve("usr-staging");
+        byte[] pinnedArchive = Files.readAllBytes(Paths.get(System.getProperty("rustermux.bootstrapArchive")));
+
+        BootstrapInstallation.install(prefix, staging, pinnedArchive);
+        assertEquals(BootstrapInstallation.State.INITIALIZED, BootstrapInstallation.inspect(prefix));
+        assertTrue(Files.isExecutable(prefix.resolve("bin/bash")));
+        assertTrue(Files.isExecutable(prefix.resolve("lib/apt/methods/https")));
+        assertTrue(Files.isSymbolicLink(prefix.resolve("bin/sh")));
+        assertFalse(Files.exists(staging));
+    }
+
+    @Test public void rejectsAStagingPathOutsideTheOwnedSlot() throws IOException {
+        Path root = root();
+        Path home = Files.createDirectory(root.resolve("home"));
+        Path retained = Files.write(home.resolve("retained"), new byte[]{5});
+        assertThrows(IOException.class, () -> BootstrapInstallation.install(root.resolve("usr"), home, new byte[0]));
+        assertEquals(5, Files.readAllBytes(retained)[0]);
     }
 
     @Test public void rejectsInvalidArchiveEntriesAndSymlinkTargets() throws IOException {

@@ -5,7 +5,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.media.AudioManager;
-import android.os.Environment;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -15,20 +14,14 @@ import android.widget.Toast;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
-import com.termux.shared.file.FileUtils;
-import com.termux.shared.interact.MessageDialogUtils;
 import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.shell.ShellUtils;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.shared.termux.extrakeys.SpecialButton;
-import com.termux.shared.android.AndroidUtils;
-import com.termux.shared.termux.TermuxConstants;
-import com.termux.shared.activities.ReportActivity;
-import com.termux.shared.models.ReportInfo;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.markdown.MarkdownUtils;
-import com.termux.shared.termux.TermuxUtils;
+import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TermuxConfig;
 import com.termux.shared.termux.data.TermuxUrlUtils;
 import com.termux.shared.view.KeyboardUtils;
 import com.termux.shared.view.ViewUtils;
@@ -56,6 +49,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     private boolean mShowSoftKeyboardWithDelayOnce;
 
     private boolean mTerminalCursorBlinkerStateAlreadySet;
+    private int fontPreview;
+    private int fontEditBase;
+    private boolean fontWritePending;
+    private final Runnable commitFontEdit = this::commitFontSize;
 
     private static final String LOG_TAG = "TermuxTerminalViewClient";
 
@@ -72,8 +69,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * Should be called when mActivity.onCreate() is called
      */
     public void onCreate() {
-        mActivity.getTerminalView().setTextSize(mActivity.getPreferences().getFontSize());
-        mActivity.getTerminalView().setKeepScreenOn(mActivity.getPreferences().shouldKeepScreenOn());
+        mActivity.getTerminalView().setTextSize(fontSize());
+        mActivity.getTerminalView().setKeepScreenOn(mActivity.configuration().get(ConfigKeys.KEEP_SCREEN_ON));
     }
 
     /**
@@ -82,7 +79,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     public void onStart() {
         // Set {@link TerminalView#TERMINAL_VIEW_KEY_LOGGING_ENABLED} value
         // Also required if user changed the preference from {@link com.termux.app.activities.SettingsActivity} activity and returns
-        boolean isTerminalViewKeyLoggingEnabled = mActivity.getPreferences().isTerminalViewKeyLoggingEnabled();
+        boolean isTerminalViewKeyLoggingEnabled = mActivity.configuration().get(ConfigKeys.KEY_LOGGING);
         mActivity.getTerminalView().setIsTerminalViewKeyLoggingEnabled(isTerminalViewKeyLoggingEnabled);
 
         // Piggyback on the terminal view key logging toggle for now, should add a separate toggle in future
@@ -113,6 +110,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * Should be called when mActivity.onStop() is called
      */
     public void onStop() {
+        mActivity.getTerminalView().removeCallbacks(commitFontEdit);
+        commitFontSize();
+        if (mShowSoftKeyboardRunnable != null) mActivity.getTerminalView().removeCallbacks(mShowSoftKeyboardRunnable);
         // Stop terminal cursor blinking if enabled
         setTerminalCursorBlinkerState(false);
     }
@@ -121,9 +121,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * Should be called when mActivity.reloadActivityStyling() is called
      */
     public void onReloadActivityStyling() {
-        mActivity.getTerminalView().setTextSize(mActivity.getPreferences().getFontSize());
-        mActivity.getTerminalView().setKeepScreenOn(mActivity.getPreferences().shouldKeepScreenOn());
-        Logger.setLogLevel(null, mActivity.getPreferences().getLogLevel());
+        mActivity.getTerminalView().setTextSize(fontSize());
+        mActivity.getTerminalView().setKeepScreenOn(mActivity.configuration().get(ConfigKeys.KEEP_SCREEN_ON));
         onStart();
         // Show the soft keyboard if required
         setSoftKeyboardState(false, true);
@@ -154,25 +153,90 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     @Override
     public float onScale(float scale) {
         if (scale < 0.9f || scale > 1.1f) {
-            mActivity.getPreferences().changeFontSize(scale > 1.f);
-            mActivity.getTerminalView().setTextSize(mActivity.getPreferences().getFontSize());
-            return 1.0f;
+            previewFontSize(scale > 1.f);
+            return 1.f;
         }
         return scale;
     }
 
-    private void changeFontSize(boolean increase) {
-        mActivity.getPreferences().changeFontSize(increase);
-        mActivity.getTerminalView().setTextSize(mActivity.getPreferences().getFontSize());
+    @Override
+    public void onScaleEnd() {
+        mActivity.getTerminalView().removeCallbacks(commitFontEdit);
+        commitFontSize();
     }
 
+    private void changeFontSize(boolean increase) {
+        previewFontSize(increase);
+        mActivity.getTerminalView().removeCallbacks(commitFontEdit);
+        mActivity.getTerminalView().postDelayed(commitFontEdit, 200);
+    }
 
+    private int fontSize() {
+        if (fontPreview != 0) return fontPreview;
+        int configured = mActivity.configuration().get(ConfigKeys.FONT_SIZE);
+        float density = mActivity.getResources().getDisplayMetrics().density;
+        int automatic = Math.round(12 * density) & ~1;
+        return clampFontSize(configured == 0 ? automatic : configured);
+    }
+
+    private int clampFontSize(int size) {
+        float density = mActivity.getResources().getDisplayMetrics().density;
+        int minimum = Math.min(ConfigKeys.MAX_FONT_SIZE,
+            Math.max(ConfigKeys.MIN_FONT_SIZE, (int) (ConfigKeys.MIN_FONT_SIZE * density)));
+        return Math.max(minimum, Math.min(ConfigKeys.MAX_FONT_SIZE, size));
+    }
+
+    private void previewFontSize(boolean increase) {
+        int current = fontSize();
+        int next = clampFontSize(current + (increase ? 2 : -2));
+        if (next == current) return;
+        if (fontPreview == 0) fontEditBase = mActivity.configuration().get(ConfigKeys.FONT_SIZE);
+        fontPreview = next;
+        mActivity.getTerminalView().setTextSize(next);
+    }
+
+    public void cancelFontPreview() {
+        mActivity.getTerminalView().removeCallbacks(commitFontEdit);
+        fontPreview = 0;
+    }
+
+    private void commitFontSize() {
+        if (fontWritePending || fontPreview == 0) return;
+        int value = fontPreview;
+        fontWritePending = true;
+        TermuxConfig.get(mActivity).setAsync(ConfigKeys.FONT_SIZE, fontEditBase, value, success -> {
+            fontWritePending = false;
+            if (mActivity.isDestroyed()) return;
+            if (!success || fontPreview == value) fontPreview = 0;
+            if (!success) {
+                mActivity.getTerminalView().setTextSize(fontSize());
+                mActivity.reportConfigError();
+            } else if (fontPreview != 0) {
+                fontEditBase = value;
+                commitFontSize();
+            }
+        });
+    }
+
+    private void saveKeyboardPolicy(boolean enabled) {
+        TermuxConfig config = TermuxConfig.get(mActivity);
+        boolean previous = config.snapshot().get(ConfigKeys.SOFT_KEYBOARD);
+        if (previous == enabled) return;
+        config.setAsync(ConfigKeys.SOFT_KEYBOARD, previous, enabled, success -> {
+            if (!success && !mActivity.isDestroyed()) {
+                setSoftKeyboardState(false, true);
+                mActivity.reportConfigError();
+            }
+        });
+    }
 
     @Override
     public void onSingleTapUp(MotionEvent e) {
-        TerminalEmulator term = mActivity.getCurrentSession().getEmulator();
+        TerminalSession session = mActivity.getCurrentSession();
+        TerminalEmulator term = session == null ? null : session.getEmulator();
 
-        if (mActivity.getProperties().shouldOpenTerminalTranscriptURLOnClick()) {
+        if (term == null) return;
+        if (mActivity.configuration().get(ConfigKeys.OPEN_LINK_ON_TAP)) {
             int[] columnAndRow = mActivity.getTerminalView().getColumnAndRow(e, true);
             String wordAtTap = term.getScreen().getWordAtLocation(columnAndRow[0], columnAndRow[1]);
             LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(wordAtTap);
@@ -194,17 +258,17 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean shouldBackButtonBeMappedToEscape() {
-        return mActivity.getProperties().isBackKeyTheEscapeKey();
+        return "escape".equals(mActivity.configuration().get(ConfigKeys.BACK_KEY));
     }
 
     @Override
     public boolean shouldEnforceCharBasedInput() {
-        return mActivity.getProperties().isEnforcingCharBasedInput();
+        return mActivity.configuration().get(ConfigKeys.CHAR_BASED_INPUT);
     }
 
     @Override
     public boolean shouldUseCtrlSpaceWorkaround() {
-        return mActivity.getProperties().isUsingCtrlSpaceWorkaround();
+        return mActivity.configuration().get(ConfigKeys.CTRL_SPACE_WORKAROUND);
     }
 
     @Override
@@ -228,7 +292,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     /** Handle dedicated volume buttons as virtual keys if applicable. */
     private boolean handleVirtualKeys(int keyCode, KeyEvent event, boolean down) {
         InputDevice inputDevice = event.getDevice();
-        if (mActivity.getProperties().areVirtualVolumeKeysDisabled()) {
+        if ("volume".equals(mActivity.configuration().get(ConfigKeys.VOLUME_KEYS))) {
             return false;
         } else if (inputDevice != null && inputDevice.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
             // Do not steal dedicated buttons from a full external keyboard.
@@ -396,11 +460,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      */
     public void onToggleSoftKeyboardRequest() {
         // If soft keyboard toggle behaviour is enable/disabled
-        if (mActivity.getProperties().shouldEnableDisableSoftKeyboardOnToggle()) {
+        if ("enable/disable".equals(mActivity.configuration().get(ConfigKeys.KEYBOARD_TOGGLE))) {
             // If soft keyboard is visible
             if (!KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity)) {
                 Logger.logVerbose(LOG_TAG, "Disabling soft keyboard on toggle");
-                mActivity.getPreferences().setSoftKeyboardEnabled(false);
+                saveKeyboardPolicy(false);
                 KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
             } else {
                 // Show with a delay, otherwise pressing keyboard toggle won't show the keyboard after
@@ -408,7 +472,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 // Also request focus, since it wouldn't have been requested at startup by
                 // setSoftKeyboardState if keyboard was disabled. #2112
                 Logger.logVerbose(LOG_TAG, "Enabling soft keyboard on toggle");
-                mActivity.getPreferences().setSoftKeyboardEnabled(true);
+                saveKeyboardPolicy(true);
                 KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
                 if(mShowSoftKeyboardWithDelayOnce) {
                     mShowSoftKeyboardWithDelayOnce = false;
@@ -421,7 +485,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // If soft keyboard toggle behaviour is show/hide
         else {
             // If soft keyboard is disabled by user for Termux
-            if (!mActivity.getPreferences().isSoftKeyboardEnabled()) {
+            if (!mActivity.configuration().get(ConfigKeys.SOFT_KEYBOARD)) {
                 Logger.logVerbose(LOG_TAG, "Maintaining disabled soft keyboard on toggle");
                 KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
             } else {
@@ -443,8 +507,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
         // If soft keyboard is disabled by user for Termux (check function docs for Termux behaviour info)
         if (KeyboardUtils.shouldSoftKeyboardBeDisabled(mActivity,
-            mActivity.getPreferences().isSoftKeyboardEnabled(),
-            mActivity.getPreferences().isSoftKeyboardEnabledOnlyIfNoHardware())) {
+            mActivity.configuration().get(ConfigKeys.SOFT_KEYBOARD),
+            mActivity.configuration().get(ConfigKeys.SOFT_KEYBOARD_WITHOUT_HARDWARE))) {
             Logger.logVerbose(LOG_TAG, "Maintaining disabled soft keyboard");
             KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
             mActivity.getTerminalView().requestFocus();
@@ -462,7 +526,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
 
             // If soft keyboard is to be hidden on startup
-            if (isStartup && mActivity.getProperties().shouldSoftKeyboardBeHiddenOnStartup()) {
+            if (isStartup && mActivity.configuration().get(ConfigKeys.HIDE_SOFT_KEYBOARD_ON_START)) {
                 Logger.logVerbose(LOG_TAG, "Hiding soft keyboard on startup");
                 // Required to keep keyboard hidden when Termux app is switched back from another app
                 KeyboardUtils.setSoftKeyboardAlwaysHiddenFlags(mActivity);
@@ -511,7 +575,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     public void setTerminalCursorBlinkerState(boolean start) {
         if (start) {
             // If set/update the cursor blinking rate is successful, then enable cursor blinker
-            if (mActivity.getTerminalView().setTerminalCursorBlinkerRate(mActivity.getProperties().getTerminalCursorBlinkRate()))
+            if (mActivity.getTerminalView().setTerminalCursorBlinkerRate(mActivity.configuration().get(ConfigKeys.CURSOR_BLINK)))
                 mActivity.getTerminalView().setTerminalCursorBlinkerState(true, true);
             else
                 Logger.logError(LOG_TAG,"Failed to start cursor blinker");
@@ -576,62 +640,6 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         });
 
         dialog.show();
-    }
-
-    public void exportTerminalReport() {
-        TerminalSession session = mActivity.getCurrentSession();
-        if (session == null) return;
-
-        final String transcriptText = ShellUtils.getTerminalSessionTranscriptText(session, false, true);
-        if (transcriptText == null) return;
-
-        MessageDialogUtils.showMessage(mActivity, TermuxConstants.TERMUX_APP_NAME + " Report Issue",
-            mActivity.getString(R.string.msg_add_termux_debug_info),
-            mActivity.getString(com.termux.shared.R.string.action_yes), (dialog, which) -> exportTerminalReport(transcriptText, true),
-            mActivity.getString(com.termux.shared.R.string.action_no), (dialog, which) -> exportTerminalReport(transcriptText, false),
-            null);
-    }
-
-    private void exportTerminalReport(String transcriptText, boolean addTermuxDebugInfo) {
-        Logger.showToast(mActivity, mActivity.getString(R.string.msg_generating_report), true);
-
-        new Thread() {
-            @Override
-            public void run() {
-                StringBuilder reportString = new StringBuilder();
-
-                String title = TermuxConstants.TERMUX_APP_NAME + " Report Issue";
-
-                reportString.append("## Transcript\n");
-                reportString.append("\n").append(MarkdownUtils.getMarkdownCodeForString(transcriptText, true));
-                reportString.append("\n##\n");
-
-                reportString.append("\n\n").append(TermuxUtils.getAppInfoMarkdownString(mActivity));
-                reportString.append("\n\n").append(AndroidUtils.getDeviceInfoMarkdownString(mActivity, true));
-
-                String termuxAptInfo = TermuxUtils.geAPTInfoMarkdownString(mActivity);
-                if (termuxAptInfo != null)
-                    reportString.append("\n\n").append(termuxAptInfo);
-
-                if (addTermuxDebugInfo) {
-                    String termuxDebugInfo = TermuxUtils.getTermuxDebugMarkdownString(mActivity);
-                    if (termuxDebugInfo != null)
-                        reportString.append("\n\n").append(termuxDebugInfo);
-                }
-
-                String userActionName = "terminal report";
-
-                ReportInfo reportInfo = new ReportInfo(userActionName,
-                    TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY_NAME, title);
-                reportInfo.setReportString(reportString.toString());
-                reportInfo.setReportStringSuffix("\n\n" + TermuxUtils.getReportIssueMarkdownString());
-                reportInfo.setReportSaveFileLabelAndPath(userActionName,
-                    Environment.getExternalStorageDirectory() + "/" +
-                        FileUtils.sanitizeFileName(TermuxConstants.TERMUX_APP_NAME + "-" + userActionName + ".log", true, true));
-
-                ReportActivity.startReportActivity(mActivity, reportInfo);
-            }
-        }.start();
     }
 
     public void doPaste() {

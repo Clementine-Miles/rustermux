@@ -5,16 +5,14 @@ import android.Manifest;
 import androidx.annotation.NonNull;
 
 import com.termux.shared.logger.Logger;
-import com.termux.shared.markdown.MarkdownUtils;
 import com.termux.shared.net.socket.local.ILocalSocketManager;
 import com.termux.shared.net.socket.local.LocalSocketRunConfig;
 
-import java.io.Serializable;
 
 /**
  * Run config for {@link AmSocketServer}.
  */
-public class AmSocketServerRunConfig extends LocalSocketRunConfig implements Serializable {
+public class AmSocketServerRunConfig extends LocalSocketRunConfig {
 
     /**
      * Check if {@link Manifest.permission#SYSTEM_ALERT_WINDOW} has been granted if running on Android `>= 10`
@@ -72,37 +70,6 @@ public class AmSocketServerRunConfig extends LocalSocketRunConfig implements Ser
         logString.append("\n").append(Logger.getSingleLineLogStringEntry("CheckDisplayOverAppsPermission", shouldCheckDisplayOverAppsPermission(), "-"));
 
         return logString.toString();
-    }
-
-    /**
-     * Get a markdown {@link String} for {@link AmSocketServerRunConfig}.
-     *
-     * @param config The {@link AmSocketServerRunConfig} to get info of.
-     * @return Returns the markdown {@link String}.
-     */
-    public static String getRunConfigMarkdownString(final AmSocketServerRunConfig config) {
-        if (config == null) return "null";
-        return config.getMarkdownString();
-    }
-
-    /** Get a markdown {@link String} for the {@link AmSocketServerRunConfig}. */
-    @NonNull
-    public String getMarkdownString() {
-        StringBuilder markdownString = new StringBuilder();
-        markdownString.append(super.getMarkdownString()).append("\n\n\n");
-
-        markdownString.append("## ").append("Am Command");
-        markdownString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("CheckDisplayOverAppsPermission", shouldCheckDisplayOverAppsPermission(), "-"));
-
-        return markdownString.toString();
-    }
-
-
-
-    @NonNull
-    @Override
-    public String toString() {
-        return getLogString();
     }
 
 }

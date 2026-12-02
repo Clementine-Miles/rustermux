@@ -21,6 +21,8 @@ public interface TerminalViewClient {
      */
     float onScale(float scale);
 
+    default void onScaleEnd() {}
+
 
 
     /**

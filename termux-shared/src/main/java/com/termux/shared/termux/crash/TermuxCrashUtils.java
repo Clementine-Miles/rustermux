@@ -1,260 +1,126 @@
 package com.termux.shared.termux.crash;
 
+import android.Manifest;
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
-import android.os.Environment;
-
-import androidx.annotation.NonNull;
+import android.content.pm.PackageManager;
+import android.util.AtomicFile;
 
 import com.termux.shared.R;
-import com.termux.shared.activities.ReportActivity;
-import com.termux.shared.android.AndroidUtils;
-import com.termux.shared.crash.CrashHandler;
-import com.termux.shared.data.DataUtils;
-import com.termux.shared.errors.Error;
-import com.termux.shared.file.FileUtils;
+import com.termux.shared.diagnostics.DiagnosticActivity;
+import com.termux.shared.diagnostics.DiagnosticText;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.models.ReportInfo;
-import com.termux.shared.notification.NotificationUtils;
 import com.termux.shared.termux.TermuxConstants;
-import com.termux.shared.termux.TermuxConstants.TERMUX_APP;
-import com.termux.shared.termux.TermuxUtils;
-import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
-import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants;
+import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TermuxConfig;
 
-import java.nio.charset.Charset;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 
-public class TermuxCrashUtils implements CrashHandler.CrashHandlerClient {
+/** Keeps only the latest crash in app-private storage. */
+public final class TermuxCrashUtils {
+    private static final String LOG_TAG = "CrashDiagnostics";
+    private static final String NOTIFICATION_TAG = "diagnostics";
+    private static final int NOTIFICATION_ID = 2;
+    private static final long RETENTION_MILLIS = TimeUnit.DAYS.toMillis(14);
+    private static boolean checkedForCrash;
 
-    public enum TYPE {
-        UNCAUGHT_EXCEPTION,
-        CAUGHT_EXCEPTION;
-    }
+    private TermuxCrashUtils() {}
 
-    private final TYPE mType;
-
-    private static final String LOG_TAG = "TermuxCrashUtils";
-
-    TermuxCrashUtils(TYPE type) {
-        mType = type;
-    }
-
-    /**
-     * Set default uncaught crash handler of the app to {@link CrashHandler} for Termux app
-     * to log crashes at {@link TermuxConstants#TERMUX_CRASH_LOG_FILE_PATH}.
-     */
-    public static void setDefaultCrashHandler(@NonNull final Context context) {
-        CrashHandler.setDefaultCrashHandler(context, new TermuxCrashUtils(TYPE.UNCAUGHT_EXCEPTION));
-    }
-
-    /**
-     * Set uncaught crash handler of current non-main thread to {@link CrashHandler} for Termux app
-     * to log crashes at {@link TermuxConstants#TERMUX_CRASH_LOG_FILE_PATH}.
-     */
-    public static void setCrashHandler(@NonNull final Context context) {
-        CrashHandler.setCrashHandler(context, new TermuxCrashUtils(TYPE.CAUGHT_EXCEPTION));
-    }
-
-    /**
-     * Get {@link CrashHandler} that can be set as the uncaught
-     * crash handler of a non-main thread to log crashes at {@link TermuxConstants#TERMUX_CRASH_LOG_FILE_PATH}.
-     */
-    public static CrashHandler getCrashHandler(@NonNull final Context context) {
-        return CrashHandler.getCrashHandler(context, new TermuxCrashUtils(TYPE.CAUGHT_EXCEPTION));
-    }
-
-    /**
-     * Log a crash to {@link TermuxConstants#TERMUX_CRASH_LOG_FILE_PATH} and notify termux app
-     * by sending it the {@link TERMUX_APP.TERMUX_ACTIVITY#ACTION_NOTIFY_APP_CRASH} broadcast.
-     *
-     * @param context The {@link Context} for operations.
-     * @param throwable The {@link Throwable} thrown for the crash.
-     */
-    public static void logCrash(@NonNull final Context context, final Throwable throwable) {
-        if (throwable == null) return;
-        CrashHandler.logCrash(context, new TermuxCrashUtils(TYPE.CAUGHT_EXCEPTION), Thread.currentThread(), throwable);
-    }
-
-    @Override
-    public boolean onPreLogCrash(Context context, Thread thread, Throwable throwable) {
-        return false;
-    }
-
-    @Override
-    public void onPostLogCrash(Context context, Thread thread, Throwable throwable) {
-        if (context == null || mType == TYPE.UNCAUGHT_EXCEPTION) return;
-        Intent intent = new Intent(TERMUX_APP.TERMUX_ACTIVITY.ACTION_NOTIFY_APP_CRASH);
-        intent.setPackage(TermuxConstants.TERMUX_PACKAGE_NAME);
-        try {
-            context.sendBroadcast(intent);
-        } catch (RuntimeException exception) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to notify the terminal of a crash", exception);
-        }
-    }
-
-    @NonNull
-    @Override
-    public String getCrashLogFilePath(Context context) {
-        return TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH;
-    }
-
-    @Override
-    public String getAppInfoMarkdownString(Context context) {
-        return TermuxUtils.getAppInfoMarkdownString(context);
-    }
-
-    /**
-     * Notify the user of an app crash by reading the crash info from the crash log file
-     * at {@link TermuxConstants#TERMUX_CRASH_LOG_FILE_PATH}. The crash log file would have been
-     * created by {@link com.termux.shared.crash.CrashHandler}.
-     *
-     * If the crash log file exists and is not empty and
-     * {@link TermuxPreferenceConstants.TERMUX_APP#KEY_CRASH_REPORT_NOTIFICATIONS_ENABLED} is
-     * enabled, then a notification will be shown for the crash on the
-     * {@link TermuxConstants#TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_NAME} channel, otherwise nothing will be done.
-     *
-     * After reading from the crash log file, it will be moved to {@link TermuxConstants#TERMUX_CRASH_LOG_BACKUP_FILE_PATH}.
-     *
-     * @param context The app context.
-     * @param logTagParam The log tag to use for logging.
-     */
-    public static void notifyAppCrashFromCrashLogFile(Context context, String logTagParam) {
-        if (context == null) return;
-        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
-        if (preferences == null) return;
-
-        // If user has disabled notifications for crashes
-        if (!preferences.areCrashReportNotificationsEnabled())
-            return;
-
-        new Thread() {
-            @Override
-            public void run() {
-                notifyAppCrashFromCrashLogFileInner(context, logTagParam);
+    public static void setDefaultCrashHandler(Context context) {
+        Context app = context.getApplicationContext();
+        Thread.UncaughtExceptionHandler delegate = Thread.getDefaultUncaughtExceptionHandler();
+        if (delegate == null) return;
+        Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {
+            try {
+                saveCrash(app, DiagnosticText.crashRecord(thread, failure));
+            } finally {
+                delegate.uncaughtException(thread, failure);
             }
-        }.start();
+        });
     }
 
-    private static synchronized void notifyAppCrashFromCrashLogFileInner(final Context context, final String logTagParam) {
-        String logTag = DataUtils.getDefaultIfNull(logTagParam, LOG_TAG);
+    private static AtomicFile crashFile(Context context) {
+        return new AtomicFile(new File(context.getFilesDir(), "diagnostic-crash.txt"));
+    }
 
-        if (!FileUtils.regularFileExists(TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, false))
-            return;
-
-        Error error;
-        StringBuilder reportStringBuilder = new StringBuilder();
-
-        // Read report string from crash log file
-        error = FileUtils.readTextFromFile("crash log", TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, Charset.defaultCharset(), reportStringBuilder, false);
-        if (error != null) {
-            Logger.logErrorExtended(logTag, error.toString());
-            return;
+    private static synchronized void saveCrash(Context context, String record) {
+        AtomicFile file = crashFile(context);
+        FileOutputStream stream = null;
+        try {
+            stream = file.startWrite();
+            stream.write(record.getBytes(StandardCharsets.UTF_8));
+            file.finishWrite(stream);
+        } catch (IOException exception) {
+            file.failWrite(stream);
+            Logger.logWarn(LOG_TAG, "Could not save crash diagnostics");
         }
+    }
 
-        // Move crash log file to backup location if it exists
-        error = FileUtils.moveRegularFile("crash log", TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH, TermuxConstants.TERMUX_CRASH_LOG_BACKUP_FILE_PATH, true);
-        if (error != null) {
-            Logger.logErrorExtended(logTag, error.toString());
+    public static synchronized String readLastCrash(Context context) {
+        AtomicFile file = crashFile(context);
+        try (FileInputStream input = file.openRead()) {
+            if (System.currentTimeMillis() - file.getBaseFile().lastModified() > RETENTION_MILLIS) {
+                file.delete();
+                return null;
+            }
+            byte[] bytes = input.readNBytes(DiagnosticText.MAX_CHARS * 4 + 1);
+            if (bytes.length == 0 || bytes.length > DiagnosticText.MAX_CHARS * 4) return null;
+            return new String(bytes, StandardCharsets.UTF_8);
+        } catch (FileNotFoundException ignored) {
+            return null;
+        } catch (IOException exception) {
+            Logger.logWarn(LOG_TAG, "Could not read crash diagnostics");
+            return null;
         }
-
-        String reportString = reportStringBuilder.toString();
-
-        if (reportString.isEmpty())
-            return;
-
-        Logger.logDebug(logTag, "A crash log file found at \"" + TermuxConstants.TERMUX_CRASH_LOG_FILE_PATH +  "\".");
-
-        sendCrashReportNotification(context, logTag, null, null, reportString, false, false);
     }
 
+    public static synchronized void notifyLastCrash(Context context) {
+        if (checkedForCrash) return;
+        checkedForCrash = true;
+        Context app = context.getApplicationContext();
+        new Thread(() -> {
+            if (readLastCrash(app) != null) {
+                notify(app, app.getString(R.string.diagnostics_crash_title), null);
+            }
+        }, "check-crash-diagnostics").start();
+    }
 
+    public static void showFailure(Context context, String title, String summary, Throwable cause) {
+        String details = DiagnosticText.sanitize(summary);
+        if (cause != null) details += "\n\n" + DiagnosticText.describe(cause);
+        notify(context, title, details);
+    }
 
+    private static void notify(Context context, String title, String details) {
+        if (!TermuxConfig.get(context).snapshot().get(ConfigKeys.CRASH_NOTIFICATIONS)
+            || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return;
 
-    public static void sendCrashReportNotification(Context context, String logTag, CharSequence title,
-                                                   String notificationText, String message,
-                                                   boolean forceNotification, boolean includeDiagnostics) {
-        if (context == null) return;
-        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
-        if (preferences == null) return;
-
-        // If user has disabled notifications for crashes
-        if (!preferences.areCrashReportNotificationsEnabled() && !forceNotification)
-            return;
-
-        logTag = DataUtils.getDefaultIfNull(logTag, LOG_TAG);
-
-        // Send a notification to show the crash log which when clicked will open the {@link ReportActivity}
-        // to show the details of the crash
-        if (title == null || title.toString().isEmpty())
-            title = TermuxConstants.TERMUX_APP_NAME + " Crash Report";
-
-        Logger.logDebug(logTag, "Sending \"" + title + "\" notification.");
-
-        StringBuilder reportString = new StringBuilder(message);
-
-        if (includeDiagnostics) {
-            reportString.append("\n\n").append(TermuxUtils.getAppInfoMarkdownString(context));
-            reportString.append("\n\n").append(AndroidUtils.getDeviceInfoMarkdownString(context, true));
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return;
+        String channel = TermuxConstants.TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_ID;
+        try {
+            manager.createNotificationChannel(new NotificationChannel(channel,
+                context.getString(R.string.diagnostics_title), NotificationManager.IMPORTANCE_DEFAULT));
+            PendingIntent open = PendingIntent.getActivity(context, NOTIFICATION_ID,
+                DiagnosticActivity.intent(context, details), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            manager.notify(NOTIFICATION_TAG, NOTIFICATION_ID, new Notification.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_error_notification)
+                .setContentTitle(title)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build());
+        } catch (SecurityException ignored) {
+            // Android may revoke notification permission after the check.
         }
-
-        String userActionName = "crash report";
-
-        ReportInfo reportInfo = new ReportInfo(userActionName, logTag, title.toString());
-        reportInfo.setReportString(reportString.toString());
-        reportInfo.setReportStringSuffix("\n\n" + TermuxUtils.getReportIssueMarkdownString());
-        reportInfo.setAddReportInfoHeaderToMarkdown(true);
-        reportInfo.setReportSaveFileLabelAndPath(userActionName,
-            Environment.getExternalStorageDirectory() + "/" +
-                FileUtils.sanitizeFileName(TermuxConstants.TERMUX_APP_NAME + "-" + userActionName + ".log", true, true));
-
-        ReportActivity.NewInstanceResult result = ReportActivity.newInstance(context, reportInfo);
-        if (result.contentIntent == null) return;
-
-        // Must ensure result code for PendingIntents and id for notification are unique otherwise will override previous
-        int nextNotificationId = getNextNotificationId(preferences);
-
-        PendingIntent contentIntent = PendingIntent.getActivity(context, nextNotificationId, result.contentIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        PendingIntent deleteIntent = null;
-        if (result.deleteIntent != null)
-            deleteIntent = PendingIntent.getBroadcast(context, nextNotificationId, result.deleteIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        setupCrashReportsNotificationChannel(context);
-        Notification.Builder builder = NotificationUtils.geNotificationBuilder(context,
-            TermuxConstants.TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_ID, Notification.PRIORITY_HIGH,
-            title, notificationText, notificationText, contentIntent, deleteIntent,
-            NotificationUtils.NOTIFICATION_MODE_VIBRATE);
-        if (builder == null) return;
-
-        builder.setShowWhen(true);
-        builder.setSmallIcon(R.drawable.ic_error_notification);
-        builder.setColor(0xFF607D8B);
-        builder.setAutoCancel(true);
-
-        NotificationManager manager = NotificationUtils.getNotificationManager(context);
-        if (manager != null) manager.notify(nextNotificationId, builder.build());
     }
-
-    private static synchronized int getNextNotificationId(TermuxAppSharedPreferences preferences) {
-        int next = preferences.getLastNotificationId() + 1;
-        if (next == TermuxConstants.TERMUX_APP_NOTIFICATION_ID) next++;
-        if (next < 0) next = TermuxPreferenceConstants.TERMUX_APP.DEFAULT_VALUE_KEY_LAST_NOTIFICATION_ID;
-        preferences.setLastNotificationId(next);
-        return next;
-    }
-
-    /**
-     * Setup the notification channel for {@link TermuxConstants#TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_ID} and
-     * {@link TermuxConstants#TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_NAME}.
-     *
-     * @param context The {@link Context} for operations.
-     */
-    public static void setupCrashReportsNotificationChannel(final Context context) {
-        NotificationUtils.setupNotificationChannel(context, TermuxConstants.TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_ID,
-            TermuxConstants.TERMUX_CRASH_REPORTS_NOTIFICATION_CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
-    }
-
 }

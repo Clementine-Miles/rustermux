@@ -379,6 +379,14 @@ public final class TerminalEmulator {
 
 
 
+    int getCellWidthPixels() {
+        return mCellWidthPixels;
+    }
+
+    int getCellHeightPixels() {
+        return mCellHeightPixels;
+    }
+
     /**
      * @param mouseButton one of the MOUSE_* constants of this class.
      */
@@ -542,8 +550,8 @@ public final class TerminalEmulator {
                     int codePoint = (mUtf8InputBuffer[0] & firstByteMask);
                     for (int i = 1; i < mUtf8Index; i++)
                         codePoint = ((codePoint << 6) | (mUtf8InputBuffer[i] & 0b00111111));
-                    if (((codePoint <= 0b1111111) && mUtf8Index > 1) || (codePoint < 0b11111111111 && mUtf8Index > 2)
-                        || (codePoint < 0b1111111111111111 && mUtf8Index > 3)) {
+                    if (((codePoint <= 0x7f) && mUtf8Index > 1) || (codePoint <= 0x7ff && mUtf8Index > 2)
+                        || (codePoint <= 0xffff && mUtf8Index > 3)) {
                         // Overlong encoding.
                         codePoint = UNICODE_REPLACEMENT_CHAR;
                     }
@@ -608,10 +616,12 @@ public final class TerminalEmulator {
                 if (!receiveControlStringDelimiter(b)) receiveDcs(b);
                 return;
             case ESC_APC:
-                if (b == 27) mEscapeState = ESC_APC__ESC;
+                if (b == 24 || b == 26) finishSequence();
+                else if (b == 27) mEscapeState = ESC_APC__ESC;
                 return;
             case ESC_APC__ESC:
-                mEscapeState = b == '\\' ? ESC_NONE : ESC_APC;
+                if (b == '\\' || b == 24 || b == 26) finishSequence();
+                else if (b != 27) mEscapeState = ESC_APC;
                 return;
         }
 
@@ -2618,11 +2628,9 @@ public final class TerminalEmulator {
         // Second: Replace all newlines (\n) or CRLF (\r\n) with carriage returns (\r).
         text = text.replaceAll("\r?\n", "\r");
 
-        // Then: Implement bracketed paste mode if enabled:
+        // Queue a bracketed paste as one write, so its delimiters stay paired.
         boolean bracketed = isDecsetInternalBitSet(DECSET_BIT_BRACKETED_PASTE_MODE);
-        if (bracketed) mSession.write("\033[200~");
-        mSession.write(text);
-        if (bracketed) mSession.write("\033[201~");
+        mSession.write(bracketed ? "\033[200~" + text + "\033[201~" : text);
     }
 
     /** http://www.vt100.net/docs/vt510-rm/DECSC */

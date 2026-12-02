@@ -2,6 +2,7 @@ package com.termux.app.activities;
 
 import android.app.Activity;
 import android.app.Application;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,6 +28,8 @@ import org.robolectric.shadows.ShadowAlertDialog;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -55,19 +58,20 @@ public class SettingsActivityTest {
     }
 
     @Test
-    public void appearanceSelectionReportsChangeAfterRecreation() {
+    public void appearanceSelectionReportsChangeAfterRecreation() throws InterruptedException {
         ActivityController<SettingsActivity> controller = Robolectric.buildActivity(SettingsActivity.class).setup();
         SettingsActivity settings = controller.get();
         setting(settings, R.string.appearance_font).performClick();
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1);
 
+        awaitSettingWrite(() -> shadowOf(settings).getResultCode() == Activity.RESULT_OK);
         assertEquals(Activity.RESULT_OK, shadowOf(settings).getResultCode());
         assertEquals(Activity.RESULT_OK, shadowOf(controller.recreate().get()).getResultCode());
     }
 
     @Test
     @Config(qualifiers = "w480dp-h320dp-land")
-    public void inputTogglePersistsInTomlAtLargerFontScale() {
+    public void inputTogglePersistsInTomlAtLargerFontScale() throws InterruptedException {
         RuntimeEnvironment.setFontScale(1.5f);
         ActivityController<SettingsActivity> controller = Robolectric.buildActivity(SettingsActivity.class).setup();
         SettingsActivity settings = controller.get();
@@ -76,6 +80,7 @@ public class SettingsActivityTest {
 
         keyboard.performClick();
 
+        awaitSettingWrite(keyboard::isEnabled);
         assertTrue(config.reload());
         assertFalse(config.snapshot().get(ConfigKeys.SOFT_KEYBOARD));
         assertFalse(((SwitchCompat) setting(controller.recreate().get(), R.string.settings_soft_keyboard)).isChecked());
@@ -93,10 +98,20 @@ public class SettingsActivityTest {
 
         keyboard.performClick();
 
+        awaitSettingWrite(keyboard::isEnabled);
         assertTrue(keyboard.isChecked());
         assertEquals(invalid, new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
         assertNotNull(config.diagnostic());
         assertEquals(Activity.RESULT_CANCELED, shadowOf(settings).getResultCode());
+    }
+
+    private static void awaitSettingWrite(BooleanSupplier completed) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!completed.getAsBoolean() && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle();
+            if (!completed.getAsBoolean()) Thread.sleep(5);
+        }
+        assertTrue("Settings write did not complete", completed.getAsBoolean());
     }
 
     private static TextView setting(SettingsActivity activity, int label) {

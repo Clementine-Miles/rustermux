@@ -107,7 +107,7 @@ public class TermuxConfigTest {
     }
 
     @Test
-    public void serializesSettingsChangesAndCanApplyTemporaryOverrides() throws Exception {
+    public void serializesSettingsChanges() throws Exception {
         TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new);
         assertTrue(store.reload());
         ExecutorService writers = Executors.newFixedThreadPool(2);
@@ -122,12 +122,66 @@ public class TermuxConfigTest {
         assertTrue(store.reload());
         assertEquals(17, (int) store.snapshot().get(ConfigKeys.MARGIN_HORIZONTAL));
         assertFalse(store.snapshot().get(ConfigKeys.SHOW_TAB_BAR));
-        String saved = read(store.file().toPath());
-        assertTrue(store.setTransient(ConfigKeys.SHOW_TAB_BAR, true));
-        assertTrue(store.snapshot().get(ConfigKeys.SHOW_TAB_BAR));
-        assertEquals(saved, read(store.file().toPath()));
-        assertTrue(store.setTransient(ConfigKeys.SHOW_TAB_BAR, null));
-        assertFalse(store.snapshot().get(ConfigKeys.SHOW_TAB_BAR));
+    }
+
+    @Test
+    public void rejectsExternalChangesToTheEditedKeyAndKeepsOtherEdits() throws Exception {
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new);
+        assertTrue(store.reload());
+        Path path = store.file().toPath();
+        String original = read(path);
+        write(path, original + "[fonts]\nsize-px = 20\n");
+        assertFalse(store.setIfCurrent(ConfigKeys.FONT_SIZE, 0, 26));
+        assertEquals(0, (int) store.snapshot().get(ConfigKeys.FONT_SIZE));
+        assertTrue(store.diagnostic().contains("changed since"));
+        assertTrue(read(path).contains("size-px = 20"));
+
+        assertTrue(store.setIfCurrent(ConfigKeys.KEEP_SCREEN_ON, false, true));
+        assertEquals(20, (int) store.snapshot().get(ConfigKeys.FONT_SIZE));
+        assertTrue(read(path).contains("size-px = 20"));
+    }
+
+    @Test
+    public void rejectsShortcutConflictsAndKeepsDisabledBindings() throws Exception {
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new);
+        assertTrue(store.reload());
+        Path path = store.file().toPath();
+        for (String bindings : new String[]{
+            "create = \"CTRL+ALT+N\"\nrename = \"alt+ctrl+n\"",
+            "create = \"shift+alt+ctrl+space\"",
+            "move-left = \"shift+escape\"",
+            "previous = \"RIGHT\""
+        }) {
+            write(path, "version = 1\n[shortcuts]\n" + bindings + "\n");
+            assertFalse(store.reload());
+            assertEquals("n", store.snapshot().get(ConfigKeys.SHORTCUT_CREATE));
+            assertNotNull(store.diagnostic());
+        }
+        write(path, "version = 1\n[shortcuts]\ntoggle-control = \"\"\ncreate = \"\"\n");
+        assertTrue(store.diagnostic(), store.reload());
+        assertEquals("", store.snapshot().get(ConfigKeys.SHORTCUT_CREATE));
+    }
+
+    @Test
+    public void compiledDefaultsWorkWithMissingOrInconsistentBundle() throws Exception {
+        for (String bundled : new String[]{null, "version = 1\n[fonts]\nsize-px = 20\n"}) {
+            Path home = Files.createTempDirectory(temp.getRoot().toPath(), "fallback");
+            TermuxConfig store = new TermuxConfig(home, bundled, LegacySettings::new);
+            assertTrue(store.diagnostic(), store.reload());
+            assertEquals(0, (int) store.snapshot().get(ConfigKeys.FONT_SIZE));
+            assertTrue(store.diagnostic().contains("compiled schema defaults"));
+            assertTrue(store.set(ConfigKeys.FONT_SIZE, 24));
+            assertEquals(24, (int) store.snapshot().get(ConfigKeys.FONT_SIZE));
+        }
+    }
+
+    @Test
+    public void bundledTemplateAgreesWithTheCompiledSchema() throws Exception {
+        Path bundled = Path.of("src/main/assets/rustermux/default-config.toml");
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), read(bundled), LegacySettings::new);
+        assertTrue(store.diagnostic(), store.reload());
+        assertNull(store.diagnostic());
+        assertEquals(read(bundled), read(store.file().toPath()));
     }
 
     @Test

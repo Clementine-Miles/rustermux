@@ -21,10 +21,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.ObjectInputStream;
-import java.io.ObjectOutputStream;
 import java.io.OutputStreamWriter;
-import java.io.Serializable;
 import java.nio.charset.Charset;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -218,7 +215,7 @@ public class FileUtils {
 
             // If file exists but not a directory file
             if (fileType != FileType.NO_EXIST && fileType != FileType.DIRECTORY) {
-                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath).setLabel(label + "directory");
+                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath);
             }
 
             // If file does not exist
@@ -228,7 +225,7 @@ public class FileUtils {
                     return null;
                 else {
                     label += "directory to check if is empty or only contains specific files";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath);
                 }
             }
 
@@ -416,7 +413,7 @@ public class FileUtils {
 
             // If file exists but not a regular file
             if (fileType != FileType.NO_EXIST && fileType != FileType.REGULAR) {
-                return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath).setLabel(label + "file");
+                return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath);
             }
 
             boolean isPathUnderParentDirPath = false;
@@ -440,7 +437,7 @@ public class FileUtils {
             // Regular files cannot be automatically created so we do not ignore if missing
             if (fileType != FileType.REGULAR) {
                 label += "regular file";
-                return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath);
             }
 
             // If there is not parentDirPath restriction or path is not under parentDirPath or
@@ -498,7 +495,7 @@ public class FileUtils {
 
             // If file exists but not a directory file
             if (fileType != FileType.NO_EXIST && fileType != FileType.DIRECTORY) {
-                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath).setLabel(label + "directory");
+                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath);
             }
 
             boolean isPathInParentDirPath = false;
@@ -538,7 +535,7 @@ public class FileUtils {
                 // Directories can be automatically created so we can ignore if missing with above check
                 if (fileType != FileType.DIRECTORY) {
                     label += "directory";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath);
                 }
 
                 if (permissionsToCheck != null) {
@@ -613,7 +610,7 @@ public class FileUtils {
 
         // If file exists but not a regular file
         if (fileType != FileType.NO_EXIST && fileType != FileType.REGULAR) {
-            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath).setLabel(label + "file");
+            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath);
         }
 
         // If regular file already exists
@@ -805,7 +802,7 @@ public class FileUtils {
                 // If dangling symlink should not be allowed, then return with error
                 if (!allowDangling) {
                     label += "symlink target file";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, targetFileAbsolutePath).setLabel(label);
+                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, targetFileAbsolutePath);
                 }
             }
 
@@ -1083,7 +1080,7 @@ public class FileUtils {
                     // Else return with error
                 else {
                     label += "source file";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, srcFilePath).setLabel(label);
+                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, srcFilePath);
                 }
             }
 
@@ -1336,7 +1333,7 @@ public class FileUtils {
                     // Else return with error
                 else {
                     label += "file meant to be deleted";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath);
                 }
             }
 
@@ -1407,7 +1404,7 @@ public class FileUtils {
 
             // If file exists but not a directory file
             if (fileType != FileType.NO_EXIST && fileType != FileType.DIRECTORY) {
-                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath).setLabel(label + "directory");
+                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath);
             }
 
             if (fileType == FileType.DIRECTORY) RecursiveFileDelete.delete(path, true, true);
@@ -1454,7 +1451,7 @@ public class FileUtils {
 
             // If file exists but not a directory file
             if (fileType != FileType.NO_EXIST && fileType != FileType.DIRECTORY) {
-                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath).setLabel(label + "directory");
+                return FileUtilsErrno.ERRNO_NON_DIRECTORY_FILE_FOUND.getError(label + "directory", filePath);
             }
 
             // If file does not exist
@@ -1465,7 +1462,7 @@ public class FileUtils {
                     // Else return with error
                 else {
                     label += "directory under which files had to be deleted";
-                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                    return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath);
                 }
             }
 
@@ -1533,7 +1530,7 @@ public class FileUtils {
 
         // If file exists but not a regular file
         if (fileType != FileType.NO_EXIST && fileType != FileType.REGULAR) {
-            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath).setLabel(label + "file");
+            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath);
         }
 
         // If file does not exist
@@ -1544,7 +1541,7 @@ public class FileUtils {
                 // Else return with error
             else {
                 label += "file meant to be read";
-                return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label);
+                return FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath);
             }
         }
 
@@ -1570,7 +1567,6 @@ public class FileUtils {
                 dataStringBuilder.append(receiveString);
             }
 
-            Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("String", DataUtils.getTruncatedCommandOutput(dataStringBuilder.toString(), Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
         } catch (Exception e) {
             return FileUtilsErrno.ERRNO_READING_TEXT_FROM_FILE_FAILED_WITH_EXCEPTION.getError(e, label + "file", filePath, e.getMessage());
         } finally {
@@ -1579,74 +1575,6 @@ public class FileUtils {
         }
 
         return null;
-    }
-
-    public static class ReadSerializableObjectResult {
-        public final Error error;
-        public final Serializable serializableObject;
-
-        ReadSerializableObjectResult(Error error, Serializable serializableObject) {
-            this.error = error;
-            this.serializableObject = serializableObject;
-        }
-    }
-
-    /**
-     * Read a {@link Serializable} object from file at path.
-     *
-     * @param label The optional label for file to read. This can optionally be {@code null}.
-     * @param filePath The {@code path} for file to read.
-     * @param readObjectType The {@link Class} of the object.
-     * @param ignoreNonExistentFile The {@code boolean} that decides if it should be considered an
-     *                              error if file to read doesn't exist.
-     * @return Returns the {@code error} if reading was not successful, otherwise {@code null}.
-     */
-    @NonNull
-    public static <T extends Serializable> ReadSerializableObjectResult readSerializableObjectFromFile(String label, final String filePath, Class<T> readObjectType, final boolean ignoreNonExistentFile) {
-        label = (label == null || label.isEmpty() ? "" : label + " ");
-        if (filePath == null || filePath.isEmpty()) return new ReadSerializableObjectResult(FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "file path", "readSerializableObjectFromFile"), null);
-
-        Logger.logVerbose(LOG_TAG, "Reading serializable object from " + label + "file at path \"" + filePath + "\"");
-
-        T serializableObject;
-
-        FileType fileType = getFileType(filePath, false);
-
-        // If file exists but not a regular file
-        if (fileType != FileType.NO_EXIST && fileType != FileType.REGULAR) {
-            return new ReadSerializableObjectResult(FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath).setLabel(label + "file"), null);
-        }
-
-        // If file does not exist
-        if (fileType == FileType.NO_EXIST) {
-            // If reading is to be ignored if file does not exist
-            if (ignoreNonExistentFile)
-                return new ReadSerializableObjectResult(null, null);
-                // Else return with error
-            else {
-                label += "file meant to be read";
-                return new ReadSerializableObjectResult(FileUtilsErrno.ERRNO_FILE_NOT_FOUND_AT_PATH.getError(label, filePath).setLabel(label), null);
-            }
-        }
-
-        FileInputStream fileInputStream = null;
-        ObjectInputStream objectInputStream = null;
-        try {
-            // Read serializable object from file
-            fileInputStream = new FileInputStream(filePath);
-            objectInputStream = new ObjectInputStream(fileInputStream);
-            //serializableObject = (T) objectInputStream.readObject();
-            serializableObject = readObjectType.cast(objectInputStream.readObject());
-
-            //Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("String", DataUtils.getTruncatedCommandOutput(dataStringBuilder.toString(), Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
-        } catch (Exception e) {
-            return new ReadSerializableObjectResult(FileUtilsErrno.ERRNO_READING_SERIALIZABLE_OBJECT_TO_FILE_FAILED_WITH_EXCEPTION.getError(e, label + "file", filePath, e.getMessage()), null);
-        } finally {
-            closeCloseable(fileInputStream);
-            closeCloseable(objectInputStream);
-        }
-
-        return new ReadSerializableObjectResult(null, serializableObject);
     }
 
     /**
@@ -1664,7 +1592,6 @@ public class FileUtils {
         label = (label == null || label.isEmpty() ? "" : label + " ");
         if (filePath == null || filePath.isEmpty()) return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "file path", "writeStringToFile");
 
-        Logger.logVerbose(LOG_TAG, Logger.getMultiLineLogStringEntry("Writing text to " + label + "file at path \"" + filePath + "\"", DataUtils.getTruncatedCommandOutput(dataString, Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD, true, false, true), "-"));
 
         Error error;
 
@@ -1698,45 +1625,6 @@ public class FileUtils {
         return null;
     }
 
-    /**
-     * Write the {@link Serializable} {@code serializableObject} to file at path.
-     *
-     * @param label The optional label for file to write. This can optionally be {@code null}.
-     * @param filePath The {@code path} for file to write.
-     * @param serializableObject The object to write to file.
-     * @return Returns the {@code error} if writing was not successful, otherwise {@code null}.
-     */
-    public static <T extends Serializable> Error writeSerializableObjectToFile(String label, final String filePath, final T serializableObject) {
-        label = (label == null || label.isEmpty() ? "" : label + " ");
-        if (filePath == null || filePath.isEmpty()) return FunctionErrno.ERRNO_NULL_OR_EMPTY_PARAMETER.getError(label + "file path", "writeSerializableObjectToFile");
-
-        Logger.logVerbose(LOG_TAG, "Writing serializable object to " + label + "file at path \"" + filePath + "\"");
-
-        Error error;
-
-        error = preWriteToFile(label, filePath);
-        if (error != null)
-            return error;
-
-        FileOutputStream fileOutputStream = null;
-        ObjectOutputStream objectOutputStream = null;
-        try {
-            // Write serializable object to file
-            fileOutputStream = new FileOutputStream(filePath);
-            objectOutputStream = new ObjectOutputStream(fileOutputStream);
-
-            objectOutputStream.writeObject(serializableObject);
-            objectOutputStream.flush();
-        } catch (Exception e) {
-            return FileUtilsErrno.ERRNO_WRITING_SERIALIZABLE_OBJECT_TO_FILE_FAILED_WITH_EXCEPTION.getError(e, label + "file", filePath, e.getMessage());
-        } finally {
-            closeCloseable(fileOutputStream);
-            closeCloseable(objectOutputStream);
-        }
-
-        return null;
-    }
-
     private static Error preWriteToFile(String label, String filePath) {
         Error error;
 
@@ -1744,7 +1632,7 @@ public class FileUtils {
 
         // If file exists but not a regular file
         if (fileType != FileType.NO_EXIST && fileType != FileType.REGULAR) {
-            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath).setLabel(label + "file");
+            return FileUtilsErrno.ERRNO_NON_REGULAR_FILE_FOUND.getError(label + "file", filePath);
         }
 
         // Create the file parent directory
@@ -1952,17 +1840,17 @@ public class FileUtils {
 
         // If file is not readable
         if (permissionsToCheck.contains("r") && !file.canRead()) {
-            return FileUtilsErrno.ERRNO_FILE_NOT_READABLE.getError(label + "file", filePath).setLabel(label + "file");
+            return FileUtilsErrno.ERRNO_FILE_NOT_READABLE.getError(label + "file", filePath);
         }
 
         // If file is not writable
         if (permissionsToCheck.contains("w") && !file.canWrite()) {
-            return FileUtilsErrno.ERRNO_FILE_NOT_WRITABLE.getError(label + "file", filePath).setLabel(label + "file");
+            return FileUtilsErrno.ERRNO_FILE_NOT_WRITABLE.getError(label + "file", filePath);
         }
         // If file is not executable
         // This canExecute() will give "avc: granted { execute }" warnings for target sdk 29
         else if (permissionsToCheck.contains("x") && !file.canExecute() && !ignoreIfNotExecutable) {
-            return FileUtilsErrno.ERRNO_FILE_NOT_EXECUTABLE.getError(label + "file", filePath).setLabel(label + "file");
+            return FileUtilsErrno.ERRNO_FILE_NOT_EXECUTABLE.getError(label + "file", filePath);
         }
 
         return null;
@@ -1982,27 +1870,6 @@ public class FileUtils {
         return Pattern.compile("^([r-])[w-][x-]$", 0).matcher(string).matches();
     }
 
-
-
-    /**
-     * Get a {@link Error} that contains a shorter version of {@link Errno} message.
-     *
-     * @param error The original {@link Error} returned by one of the {@link FileUtils} functions.
-     * @return Returns the shorter {@link Error} if one exists, otherwise original {@code error}.
-     */
-    public static Error getShortFileUtilsError(final Error error) {
-        String type = error.getType();
-        if (!FileUtilsErrno.TYPE.equals(type)) return error;
-
-        Errno shortErrno = FileUtilsErrno.ERRNO_SHORT_MAPPING.get(Errno.valueOf(type, error.getCode()));
-        if (shortErrno == null) return error;
-
-        List<Throwable> throwables = error.getThrowablesList();
-        if (throwables.isEmpty())
-            return shortErrno.getError(DataUtils.getDefaultIfNull(error.getLabel(), "file"));
-        else
-            return shortErrno.getError(throwables, error.getLabel(), "file");
-    }
 
 
     /**

@@ -1,194 +1,318 @@
-#include <dirent.h>
+#define _GNU_SOURCE
+
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <poll.h>
 #include <signal.h>
-#include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
 #define TERMUX_UNUSED(x) x __attribute__((__unused__))
+#define STARTUP_TIMEOUT_MS 10000
 
-static int throw_runtime_exception(JNIEnv* env, char const* message)
+enum LaunchOperation {
+    OPEN_MASTER = 1, UNLOCK_MASTER, READ_SLAVE_NAME, STARTUP_PIPE, FORK_CHILD,
+    CREATE_SESSION, OPEN_SLAVE, DUPLICATE_SLAVE, CHANGE_DIRECTORY, EXECUTE, READ_STARTUP_RESULT
+};
+
+struct LaunchFailure {
+    int operation;
+    int error;
+};
+
+struct DirectoryEntry {
+    uint64_t inode;
+    int64_t offset;
+    unsigned short length;
+    unsigned char type;
+    char name[];
+};
+
+static int fail(struct LaunchFailure *failure, enum LaunchOperation operation, int error)
 {
-    jclass exClass = (*env)->FindClass(env, "java/lang/RuntimeException");
-    (*env)->ThrowNew(env, exClass, message);
+    *failure = (struct LaunchFailure) {operation, error};
     return -1;
 }
 
-static int create_subprocess(JNIEnv* env,
-        char const* cmd,
-        char const* cwd,
-        char* const argv[],
-        char** envp,
-        int* pProcessId,
-        jint rows,
-        jint columns,
-        jint cell_width,
-        jint cell_height)
+static _Noreturn void fail_child(int fd, enum LaunchOperation operation)
 {
-    int ptm = open("/dev/ptmx", O_RDWR | O_CLOEXEC);
-    if (ptm < 0) return throw_runtime_exception(env, "Cannot open /dev/ptmx");
+    struct LaunchFailure failure = {operation, errno};
+    ssize_t written;
+    do {
+        written = write(fd, &failure, sizeof(failure));
+    } while (written < 0 && errno == EINTR);
+    _exit(127);
+}
 
-    char devname[64];
-    if (grantpt(ptm) || unlockpt(ptm) || ptsname_r(ptm, devname, sizeof(devname))) {
-        close(ptm);
-        return throw_runtime_exception(env, "Cannot grantpt()/unlockpt()/ptsname_r() on /dev/ptmx");
+/* Use kernel directory iteration after fork. libc directory streams may allocate or lock. */
+static void close_inherited_descriptors(int error_fd, long descriptor_limit)
+{
+    int directory = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory >= 0) {
+        union {
+            uint64_t alignment;
+            char bytes[1024];
+        } buffer;
+
+        while (1) {
+            long count = syscall(SYS_getdents64, directory, buffer.bytes, sizeof(buffer.bytes));
+            if (count == 0) {
+                close(directory);
+                return;
+            }
+            if (count < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            for (long offset = 0; offset < count;) {
+                const struct DirectoryEntry *entry = (const void *) (buffer.bytes + offset);
+                offset += entry->length;
+                if (entry->name[0] < '0' || entry->name[0] > '9') continue;
+                int fd = 0;
+                for (const char *digit = entry->name; *digit; ++digit) {
+                    fd = fd * 10 + (*digit - '0');
+                }
+                if (fd > STDERR_FILENO && fd != directory && fd != error_fd) close(fd);
+            }
+        }
+        close(directory);
+    }
+    for (int fd = STDERR_FILENO + 1; fd < descriptor_limit; fd++) {
+        if (fd != error_fd) close(fd);
+    }
+}
+
+static void reap_failed_child(pid_t pid)
+{
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+        // Retry an interrupted wait.
+    }
+}
+
+static int create_subprocess(const char *cmd, const char *cwd, char *const argv[],
+                             char *const envp[], struct winsize *size, pid_t *process_id,
+                             struct LaunchFailure *failure)
+{
+    int master = open("/dev/ptmx", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    if (master < 0) return fail(failure, OPEN_MASTER, errno);
+
+    int error;
+    if (grantpt(master) < 0 || unlockpt(master) < 0) {
+        error = errno;
+        close(master);
+        return fail(failure, UNLOCK_MASTER, error);
     }
 
-    // Enable UTF-8 mode and disable flow control to prevent Ctrl+S from locking up the display.
-    struct termios tios;
-    if (tcgetattr(ptm, &tios) == 0) {
-        tios.c_iflag |= IUTF8;
-        tios.c_iflag &= ~(IXON | IXOFF);
-        tcsetattr(ptm, TCSANOW, &tios);
+    char slave_name[64];
+    error = ptsname_r(master, slave_name, sizeof(slave_name));
+    if (error != 0) {
+        if (error < 0) error = errno;
+        close(master);
+        return fail(failure, READ_SLAVE_NAME, error);
     }
 
-    /** Set initial winsize. */
-    struct winsize sz = { .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns, .ws_xpixel = (unsigned short) (columns * cell_width), .ws_ypixel = (unsigned short) (rows * cell_height)};
-    ioctl(ptm, TIOCSWINSZ, &sz);
+    struct termios terminal;
+    if (tcgetattr(master, &terminal) == 0) {
+        terminal.c_iflag |= IUTF8;
+        terminal.c_iflag &= ~(IXON | IXOFF);
+        tcsetattr(master, TCSANOW, &terminal);
+    }
+    ioctl(master, TIOCSWINSZ, size);
 
+    int errors[2];
+    if (pipe2(errors, O_CLOEXEC) < 0) {
+        error = errno;
+        close(master);
+        return fail(failure, STARTUP_PIPE, error);
+    }
+    // The child must keep its reporting descriptor even if stdio was previously closed.
+    if (errors[1] <= STDERR_FILENO) {
+        int descriptor = fcntl(errors[1], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        error = errno;
+        close(errors[1]);
+        if (descriptor < 0) {
+            close(errors[0]);
+            close(master);
+            return fail(failure, STARTUP_PIPE, error);
+        }
+        errors[1] = descriptor;
+    }
+
+    long descriptor_limit = sysconf(_SC_OPEN_MAX);
+    if (descriptor_limit < 0) descriptor_limit = 1024;
     pid_t pid = fork();
     if (pid < 0) {
-        close(ptm);
-        return throw_runtime_exception(env, "Fork failed");
-    } else if (pid > 0) {
-        *pProcessId = (int) pid;
-        return ptm;
-    } else {
-        // Clear signals which the Android java process may have blocked:
-        sigset_t signals_to_unblock;
-        sigfillset(&signals_to_unblock);
-        sigprocmask(SIG_UNBLOCK, &signals_to_unblock, 0);
-
-        close(ptm);
-        setsid();
-
-        int pts = open(devname, O_RDWR);
-        if (pts < 0) _exit(1);
-
-        dup2(pts, 0);
-        dup2(pts, 1);
-        dup2(pts, 2);
-
-        DIR* self_dir = opendir("/proc/self/fd");
-        if (self_dir != NULL) {
-            int self_dir_fd = dirfd(self_dir);
-            struct dirent* entry;
-            while ((entry = readdir(self_dir)) != NULL) {
-                int fd = atoi(entry->d_name);
-                if (fd > 2 && fd != self_dir_fd) close(fd);
-            }
-            closedir(self_dir);
-        }
-
-        clearenv();
-        if (envp) for (; *envp; ++envp) putenv(*envp);
-
-        if (chdir(cwd) != 0) {
-            char* error_message;
-            // No need to free asprintf()-allocated memory since doing execvp() or exit() below.
-            if (asprintf(&error_message, "chdir(\"%s\")", cwd) == -1) error_message = "chdir()";
-            perror(error_message);
-            fflush(stderr);
-        }
-        execvp(cmd, argv);
-        // Show terminal output about failing exec() call:
-        char* error_message;
-        if (asprintf(&error_message, "exec(\"%s\")", cmd) == -1) error_message = "exec()";
-        perror(error_message);
-        _exit(1);
+        error = errno;
+        close(errors[0]);
+        close(errors[1]);
+        close(master);
+        return fail(failure, FORK_CHILD, error);
     }
+    if (pid == 0) {
+        close(errors[0]);
+        close(master);
+        sigset_t signals;
+        sigfillset(&signals);
+        sigprocmask(SIG_UNBLOCK, &signals, NULL);
+
+        if (setsid() < 0) fail_child(errors[1], CREATE_SESSION);
+        int slave = open(slave_name, O_RDWR);
+        if (slave < 0) fail_child(errors[1], OPEN_SLAVE);
+        for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+            if (dup2(slave, fd) < 0) fail_child(errors[1], DUPLICATE_SLAVE);
+        }
+        close_inherited_descriptors(errors[1], descriptor_limit);
+        if (chdir(cwd) < 0) fail_child(errors[1], CHANGE_DIRECTORY);
+        execve(cmd, argv, envp);
+        fail_child(errors[1], EXECUTE);
+    }
+
+    close(errors[1]);
+    struct pollfd startup = { .fd = errors[0], .events = POLLIN };
+    int ready;
+    do {
+        ready = poll(&startup, 1, STARTUP_TIMEOUT_MS);
+    } while (ready < 0 && errno == EINTR);
+    ssize_t received = -1;
+    if (ready > 0) {
+        do {
+            received = read(errors[0], failure, sizeof(*failure));
+        } while (received < 0 && errno == EINTR);
+    }
+    error = ready == 0 ? ETIMEDOUT : errno;
+    close(errors[0]);
+
+    // The pipe closes on exec, including for a successfully launched command that exits immediately.
+    if (received == 0) {
+        *process_id = pid;
+        return master;
+    }
+
+    close(master);
+    if (received != (ssize_t) sizeof(*failure)) {
+        kill(pid, SIGKILL);
+        fail(failure, READ_STARTUP_RESULT, received < 0 ? error : EIO);
+    }
+    reap_failed_child(pid);
+    return -1;
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_createSubprocess(
-        JNIEnv* env,
-        jclass TERMUX_UNUSED(clazz),
-        jstring cmd,
-        jstring cwd,
-        jobjectArray args,
-        jobjectArray envVars,
-        jintArray processIdArray,
-        jint rows,
-        jint columns,
-        jint cell_width,
-        jint cell_height)
+static char *copy_bytes(JNIEnv *env, jbyteArray data)
 {
-    jsize size = args ? (*env)->GetArrayLength(env, args) : 0;
-    char** argv = NULL;
-    if (size > 0) {
-        argv = (char**) malloc((size + 1) * sizeof(char*));
-        if (!argv) return throw_runtime_exception(env, "Couldn't allocate argv array");
-        for (int i = 0; i < size; ++i) {
-            jstring arg_java_string = (jstring) (*env)->GetObjectArrayElement(env, args, i);
-            char const* arg_utf8 = (*env)->GetStringUTFChars(env, arg_java_string, NULL);
-            if (!arg_utf8) return throw_runtime_exception(env, "GetStringUTFChars() failed for argv");
-            argv[i] = strdup(arg_utf8);
-            (*env)->ReleaseStringUTFChars(env, arg_java_string, arg_utf8);
-        }
-        argv[size] = NULL;
+    jsize size = (*env)->GetArrayLength(env, data);
+    char *text = malloc((size_t) size + 1);
+    if (text == NULL) return NULL;
+    (*env)->GetByteArrayRegion(env, data, 0, size, (jbyte *) text);
+    if ((*env)->ExceptionCheck(env)) {
+        free(text);
+        return NULL;
     }
-
-    size = envVars ? (*env)->GetArrayLength(env, envVars) : 0;
-    char** envp = NULL;
-    if (size > 0) {
-        envp = (char**) malloc((size + 1) * sizeof(char *));
-        if (!envp) return throw_runtime_exception(env, "malloc() for envp array failed");
-        for (int i = 0; i < size; ++i) {
-            jstring env_java_string = (jstring) (*env)->GetObjectArrayElement(env, envVars, i);
-            char const* env_utf8 = (*env)->GetStringUTFChars(env, env_java_string, 0);
-            if (!env_utf8) return throw_runtime_exception(env, "GetStringUTFChars() failed for env");
-            envp[i] = strdup(env_utf8);
-            (*env)->ReleaseStringUTFChars(env, env_java_string, env_utf8);
-        }
-        envp[size] = NULL;
-    }
-
-    int procId = 0;
-    char const* cmd_cwd = (*env)->GetStringUTFChars(env, cwd, NULL);
-    char const* cmd_utf8 = (*env)->GetStringUTFChars(env, cmd, NULL);
-    int ptm = create_subprocess(env, cmd_utf8, cmd_cwd, argv, envp, &procId, rows, columns, cell_width, cell_height);
-    (*env)->ReleaseStringUTFChars(env, cwd, cmd_cwd);
-    (*env)->ReleaseStringUTFChars(env, cmd, cmd_utf8);
-
-    if (argv) {
-        for (char** tmp = argv; *tmp; ++tmp) free(*tmp);
-        free(argv);
-    }
-    if (envp) {
-        for (char** tmp = envp; *tmp; ++tmp) free(*tmp);
-        free(envp);
-    }
-
-    int* pProcId = (int*) (*env)->GetPrimitiveArrayCritical(env, processIdArray, NULL);
-    if (!pProcId) return throw_runtime_exception(env, "JNI call GetPrimitiveArrayCritical(processIdArray, &isCopy) failed");
-
-    *pProcId = procId;
-    (*env)->ReleasePrimitiveArrayCritical(env, processIdArray, pProcId, 0);
-
-    return ptm;
+    text[size] = '\0';
+    return text;
 }
 
-JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd, jint rows, jint cols, jint cell_width, jint cell_height)
+static void free_strings(char **strings)
 {
-    struct winsize sz = { .ws_row = (unsigned short) rows, .ws_col = (unsigned short) cols, .ws_xpixel = (unsigned short) (cols * cell_width), .ws_ypixel = (unsigned short) (rows * cell_height) };
-    ioctl(fd, TIOCSWINSZ, &sz);
+    if (strings == NULL) return;
+    for (char **string = strings; *string != NULL; string++) free(*string);
+    free(strings);
 }
 
-JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyUTF8Mode(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd)
+static char **copy_strings(JNIEnv *env, jobjectArray data)
 {
-    struct termios tios;
-    if (tcgetattr(fd, &tios) == 0 && (tios.c_iflag & IUTF8) == 0) {
-        tios.c_iflag |= IUTF8;
-        tcsetattr(fd, TCSANOW, &tios);
+    jsize size = (*env)->GetArrayLength(env, data);
+    char **strings = calloc((size_t) size + 1, sizeof(char *));
+    if (strings == NULL) return NULL;
+    for (jsize index = 0; index < size; index++) {
+        jbyteArray bytes = (*env)->GetObjectArrayElement(env, data, index);
+        if (bytes != NULL) {
+            strings[index] = copy_bytes(env, bytes);
+            (*env)->DeleteLocalRef(env, bytes);
+        }
+        if (strings[index] == NULL) {
+            free_strings(strings);
+            return NULL;
+        }
     }
+    return strings;
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_waitFor(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid)
+JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
+        JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
+        jobjectArray args, jobjectArray environment, jintArray result, jint rows, jint columns,
+        jint cell_width, jint cell_height)
+{
+    char *native_command = copy_bytes(env, command);
+    char *native_cwd = NULL;
+    char **argv = NULL;
+    char **envp = NULL;
+    if (native_command != NULL) native_cwd = copy_bytes(env, cwd);
+    if (native_cwd != NULL) argv = copy_strings(env, args);
+    if (argv != NULL) envp = copy_strings(env, environment);
+
+    struct LaunchFailure failure = {0, 0};
+    pid_t pid = 0;
+    int master = -1;
+    if (envp != NULL) {
+        struct winsize size = {
+            .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns,
+            .ws_xpixel = (unsigned short) ((int64_t) columns * cell_width),
+            .ws_ypixel = (unsigned short) ((int64_t) rows * cell_height)
+        };
+        master = create_subprocess(native_command, native_cwd, argv, envp, &size, &pid, &failure);
+    } else if (!(*env)->ExceptionCheck(env)) {
+        jclass error = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
+        if (error != NULL) (*env)->ThrowNew(env, error, "Cannot allocate PTY arguments");
+    }
+    free(native_command);
+    free(native_cwd);
+    free_strings(argv);
+    free_strings(envp);
+
+    if (!(*env)->ExceptionCheck(env)) {
+        jint values[] = {pid, failure.operation, failure.error};
+        (*env)->SetIntArrayRegion(env, result, 0, 3, values);
+    }
+    if ((*env)->ExceptionCheck(env) && master >= 0) {
+        close(master);
+        kill(pid, SIGKILL);
+        reap_failed_child(pid);
+        return -1;
+    }
+    return master;
+}
+
+JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(
+        JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd,
+        jint rows, jint cols, jint cell_width, jint cell_height)
+{
+    struct winsize size = {
+        .ws_row = (unsigned short) rows, .ws_col = (unsigned short) cols,
+        .ws_xpixel = (unsigned short) ((int64_t) cols * cell_width),
+        .ws_ypixel = (unsigned short) ((int64_t) rows * cell_height)
+    };
+    ioctl(fd, TIOCSWINSZ, &size);
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_observeExit(
+        JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid)
+{
+    siginfo_t status;
+    int result;
+    do {
+        result = waitid(P_PID, (id_t) pid, &status, WEXITED | WNOWAIT);
+    } while (result < 0 && errno == EINTR);
+    return result == 0 ? 0 : errno;
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_reap(
+        JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid)
 {
     int status;
     pid_t result;
@@ -196,16 +320,8 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_waitFor(JNIEnv* TERMUX_UNUSE
         result = waitpid(pid, &status, 0);
     } while (result < 0 && errno == EINTR);
 
-    if (result < 0) {
-        perror("waitpid");
-        return EXIT_FAILURE;
-    }
+    if (result < 0) return INT32_MIN;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return -WTERMSIG(status);
-    return EXIT_FAILURE;
-}
-
-JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_close(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fileDescriptor)
-{
-    close(fileDescriptor);
+    return INT32_MIN;
 }

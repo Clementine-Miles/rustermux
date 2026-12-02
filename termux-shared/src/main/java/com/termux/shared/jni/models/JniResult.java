@@ -1,9 +1,13 @@
 package com.termux.shared.jni.models;
 
+import android.system.ErrnoException;
+
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 
 import com.termux.shared.logger.Logger;
+
+import java.io.IOException;
 
 /**
  * A class that can be used to return result for JNI calls with support for multiple fields to easily
@@ -68,14 +72,10 @@ public class JniResult {
         this.intData = intData;
     }
 
-    /**
-     * Create an new instance of {@link JniResult} from a {@link Throwable} with {@link #retval} -1.
-     *
-     * @param message The error message.
-     * @param throwable The {@link Throwable} value.
-     */
-    public JniResult(String message, Throwable throwable) {
-        this(-1, 0, Logger.getMessageAndStackTraceString(message, throwable));
+    public static IOException asIOException(String operation, JniResult result) {
+        ErrnoException cause = result == null || result.errno == 0 ? null
+            : new ErrnoException(operation, result.errno);
+        return new IOException(operation + ": " + getErrorString(result), cause);
     }
 
     /**

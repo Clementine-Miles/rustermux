@@ -1,6 +1,8 @@
 package com.termux.terminal;
 
-/** A circular byte buffer allowing one producer and one consumer thread. */
+import java.util.Objects;
+
+/** A bounded circular buffer with a producer and a consumer. Closing preserves accepted bytes. */
 final class ByteQueue {
 
     private final byte[] mBuffer;
@@ -8,108 +10,80 @@ final class ByteQueue {
     private int mStoredBytes;
     private boolean mOpen = true;
 
-    public ByteQueue(int size) {
+    ByteQueue(int size) {
+        if (size <= 0) throw new IllegalArgumentException("Queue capacity must be positive");
         mBuffer = new byte[size];
     }
 
-    public synchronized void close() {
+    synchronized void close() {
         mOpen = false;
-        notify();
+        notifyAll();
     }
 
-    /** Stops the producer and collects the remaining bytes in the same critical section. */
-    public synchronized int closeAndRead(byte[] buffer) {
-        int read = read(buffer, false);
+    /** Stops producers and collects queued bytes in the same critical section. */
+    synchronized int closeAndRead(byte[] buffer) {
         close();
-        return read;
+        return read(buffer, false);
     }
 
-    public synchronized int read(byte[] buffer, boolean block) {
+    synchronized int read(byte[] buffer, boolean block) {
+        if (buffer.length == 0) return 0;
         while (mStoredBytes == 0 && mOpen) {
-            if (block) {
+            if (!block) return 0;
+            try {
+                wait();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return -1;
+            }
+        }
+        if (mStoredBytes == 0) return -1;
+
+        int length = Math.min(buffer.length, mStoredBytes);
+        int first = Math.min(length, mBuffer.length - mHead);
+        System.arraycopy(mBuffer, mHead, buffer, 0, first);
+        System.arraycopy(mBuffer, 0, buffer, first, length - first);
+        mHead = (mHead + length) % mBuffer.length;
+        mStoredBytes -= length;
+        notifyAll();
+        return length;
+    }
+
+    /** Waits for space while the queue is open. Used by the background PTY reader. */
+    synchronized boolean write(byte[] buffer, int offset, int length) {
+        Objects.checkFromIndexSize(offset, length, buffer.length);
+        while (length > 0) {
+            while (mStoredBytes == mBuffer.length && mOpen) {
                 try {
                     wait();
                 } catch (InterruptedException e) {
-                    // Ignore.
+                    Thread.currentThread().interrupt();
+                    return false;
                 }
-            } else {
-                return 0;
             }
+            if (!mOpen) return false;
+            int count = Math.min(length, mBuffer.length - mStoredBytes);
+            append(buffer, offset, count);
+            offset += count;
+            length -= count;
         }
-        if (!mOpen) return -1;
-
-        int totalRead = 0;
-        int bufferLength = mBuffer.length;
-        boolean wasFull = bufferLength == mStoredBytes;
-        int length = buffer.length;
-        int offset = 0;
-        while (length > 0 && mStoredBytes > 0) {
-            int oneRun = Math.min(bufferLength - mHead, mStoredBytes);
-            int bytesToCopy = Math.min(length, oneRun);
-            System.arraycopy(mBuffer, mHead, buffer, offset, bytesToCopy);
-            mHead += bytesToCopy;
-            if (mHead >= bufferLength) mHead = 0;
-            mStoredBytes -= bytesToCopy;
-            length -= bytesToCopy;
-            offset += bytesToCopy;
-            totalRead += bytesToCopy;
-        }
-        if (wasFull) notify();
-        return totalRead;
+        return mOpen;
     }
 
-    /**
-     * Attempt to write the specified portion of the provided buffer to the queue.
-     * <p/>
-     * Returns whether the output was totally written, false if it was closed before.
-     */
-    public boolean write(byte[] buffer, int offset, int lengthToWrite) {
-        if (lengthToWrite + offset > buffer.length) {
-            throw new IllegalArgumentException("length + offset > buffer.length");
-        } else if (lengthToWrite <= 0) {
-            throw new IllegalArgumentException("length <= 0");
-        }
-
-        final int bufferLength = mBuffer.length;
-
-        synchronized (this) {
-            while (lengthToWrite > 0) {
-                while (bufferLength == mStoredBytes && mOpen) {
-                    try {
-                        wait();
-                    } catch (InterruptedException e) {
-                        // Ignore.
-                    }
-                }
-                if (!mOpen) return false;
-                final boolean wasEmpty = mStoredBytes == 0;
-                int bytesToWriteBeforeWaiting = Math.min(lengthToWrite, bufferLength - mStoredBytes);
-                lengthToWrite -= bytesToWriteBeforeWaiting;
-
-                while (bytesToWriteBeforeWaiting > 0) {
-                    int tail = mHead + mStoredBytes;
-                    int oneRun;
-                    if (tail >= bufferLength) {
-                        // Buffer: [.............]
-                        // ________________H_______T
-                        // =>
-                        // Buffer: [.............]
-                        // ___________T____H
-                        // onRun= _____----_
-                        tail = tail - bufferLength;
-                        oneRun = mHead - tail;
-                    } else {
-                        oneRun = bufferLength - tail;
-                    }
-                    int bytesToCopy = Math.min(oneRun, bytesToWriteBeforeWaiting);
-                    System.arraycopy(buffer, offset, mBuffer, tail, bytesToCopy);
-                    offset += bytesToCopy;
-                    bytesToWriteBeforeWaiting -= bytesToCopy;
-                    mStoredBytes += bytesToCopy;
-                }
-                if (wasEmpty) notify();
-            }
-        }
+    /** Accepts all bytes or leaves the queue unchanged without waiting for a consumer. */
+    synchronized boolean tryWrite(byte[] buffer, int offset, int length) {
+        Objects.checkFromIndexSize(offset, length, buffer.length);
+        if (!mOpen || length > mBuffer.length - mStoredBytes) return false;
+        append(buffer, offset, length);
         return true;
+    }
+
+    private void append(byte[] buffer, int offset, int length) {
+        int tail = (mHead + mStoredBytes) % mBuffer.length;
+        int first = Math.min(length, mBuffer.length - tail);
+        System.arraycopy(buffer, offset, mBuffer, tail, first);
+        System.arraycopy(buffer, offset + first, mBuffer, 0, length - first);
+        mStoredBytes += length;
+        notifyAll();
     }
 }

@@ -6,7 +6,6 @@ import com.termux.shared.data.DataUtils;
 import com.termux.shared.errors.Error;
 import com.termux.shared.jni.models.JniResult;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.markdown.MarkdownUtils;
 
 import java.io.BufferedWriter;
 import java.io.Closeable;
@@ -61,7 +60,6 @@ public class LocalClientSocket implements Closeable {
         mPeerCred = peerCred;
 
         setFD(fd);
-        mPeerCred.fillPeerCred(localSocketManager.getContext());
     }
 
 
@@ -86,15 +84,16 @@ public class LocalClientSocket implements Closeable {
 
     /** Implementation for {@link Closeable#close()} to close client socket. */
     @Override
-    public void close() throws IOException {
-        if (mFD >= 0) {
-            Logger.logVerbose(LOG_TAG, "Client socket close for \"" + mLocalSocketRunConfig.getTitle() + "\" server: " + getPeerCred().getMinimalString());
-            JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", mFD);
-            if (result == null || result.retval != 0) {
-                throw new IOException(JniResult.getErrorString(result));
-            }
-            // Update fd to signify that client socket has been closed
+    public synchronized void close() throws IOException {
+        int fd = mFD;
+        if (fd >= 0) {
+            // Linux may release the descriptor even when close reports a failure.
             setFD(-1);
+            Logger.logVerbose(LOG_TAG, "Client socket close for \"" + mLocalSocketRunConfig.getTitle() + "\" server: " + getPeerCred().getMinimalString());
+            JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+            if (result == null || result.retval != 0) {
+                throw JniResult.asIOException("close socket", result);
+            }
         }
     }
 
@@ -133,7 +132,7 @@ public class LocalClientSocket implements Closeable {
             mLocalSocketRunConfig.getDeadline() > 0 ? mCreationTime + mLocalSocketRunConfig.getDeadline() : 0);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_READ_DATA_FROM_CLIENT_SOCKET_FAILED.getError(
-                mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
+                JniResult.asIOException("read data from client socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
 
         bytesRead.value = result.intData;
@@ -166,7 +165,7 @@ public class LocalClientSocket implements Closeable {
             mLocalSocketRunConfig.getDeadline() > 0 ? mCreationTime + mLocalSocketRunConfig.getDeadline() : 0);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_SEND_DATA_TO_CLIENT_SOCKET_FAILED.getError(
-                mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
+                JniResult.asIOException("send data to client socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
 
         return null;
@@ -274,10 +273,10 @@ public class LocalClientSocket implements Closeable {
             return null;
         }
 
-        JniResult result = LocalSocketManager.available(mLocalSocketRunConfig.getLogTitle() + " (client)", mLocalSocketRunConfig.getFD());
+        JniResult result = LocalSocketManager.available(mLocalSocketRunConfig.getLogTitle() + " (client)", mFD);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_CHECK_AVAILABLE_DATA_ON_CLIENT_SOCKET_FAILED.getError(
-                mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
+                JniResult.asIOException("check available data on client socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
 
         available.value = result.intData;
@@ -293,7 +292,7 @@ public class LocalClientSocket implements Closeable {
                 mFD, mLocalSocketRunConfig.getReceiveTimeout());
             if (result == null || result.retval != 0) {
                 return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_READ_TIMEOUT_FAILED.getError(
-                    mLocalSocketRunConfig.getTitle(), mLocalSocketRunConfig.getReceiveTimeout(), JniResult.getErrorString(result));
+                    JniResult.asIOException("set client socket read timeout failed", result), mLocalSocketRunConfig.getTitle(), mLocalSocketRunConfig.getReceiveTimeout(), JniResult.getErrorString(result));
             }
         }
         return null;
@@ -306,7 +305,7 @@ public class LocalClientSocket implements Closeable {
                 mFD, mLocalSocketRunConfig.getSendTimeout());
             if (result == null || result.retval != 0) {
                 return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_SEND_TIMEOUT_FAILED.getError(
-                    mLocalSocketRunConfig.getTitle(), mLocalSocketRunConfig.getSendTimeout(), JniResult.getErrorString(result));
+                    JniResult.asIOException("set client socket send timeout failed", result), mLocalSocketRunConfig.getTitle(), mLocalSocketRunConfig.getSendTimeout(), JniResult.getErrorString(result));
             }
         }
         return null;
@@ -376,20 +375,7 @@ public class LocalClientSocket implements Closeable {
         return logString.toString();
     }
 
-    /** Get a markdown {@link String} for the {@link LocalClientSocket}. */
-    @NonNull
-    public String getMarkdownString() {
-        StringBuilder markdownString = new StringBuilder();
 
-        markdownString.append("## ").append("Client Socket");
-        markdownString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("FD", mFD, "-"));
-        markdownString.append("\n").append(MarkdownUtils.getSingleLineMarkdownStringEntry("Creation Time", mCreationTime, "-"));
-        markdownString.append("\n\n\n");
-
-        markdownString.append(mPeerCred.getMarkdownString());
-
-        return markdownString.toString();
-    }
 
 
 
@@ -415,7 +401,7 @@ public class LocalClientSocket implements Closeable {
             MutableInt bytesRead = new MutableInt(0);
             Error error = LocalClientSocket.this.read(mBytes, bytesRead);
             if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
+                throw error.asIOException();
             }
 
             if (bytesRead.value == 0) {
@@ -434,7 +420,7 @@ public class LocalClientSocket implements Closeable {
             MutableInt bytesRead = new MutableInt(0);
             Error error = LocalClientSocket.this.read(bytes, bytesRead);
             if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
+                throw error.asIOException();
             }
 
             if (bytesRead.value == 0) {
@@ -449,7 +435,7 @@ public class LocalClientSocket implements Closeable {
             MutableInt available = new MutableInt(0);
             Error error = LocalClientSocket.this.available(available);
             if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
+                throw error.asIOException();
             }
             return available.value;
         }
@@ -467,7 +453,7 @@ public class LocalClientSocket implements Closeable {
 
             Error error = LocalClientSocket.this.send(mBytes);
             if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
+                throw error.asIOException();
             }
         }
 
@@ -475,7 +461,7 @@ public class LocalClientSocket implements Closeable {
         public void write(byte[] bytes) throws IOException {
             Error error = LocalClientSocket.this.send(bytes);
             if (error != null) {
-                throw new IOException(error.getErrorMarkdownString());
+                throw error.asIOException();
             }
         }
     }

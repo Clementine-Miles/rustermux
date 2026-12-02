@@ -110,9 +110,6 @@ android {
 }
 
 dependencies {
-    implementation "androidx.biometric:biometric:1.2.0-alpha05"
-    implementation "androidx.documentfile:documentfile:1.0.1"
-    implementation "androidx.media:media:1.7.0"
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.14.1"
 }
@@ -171,6 +168,11 @@ def downloadBootstrap = tasks.register("downloadBootstrap") {
 tasks.configureEach {
     if (name.startsWith("configureNdkBuild") || name.startsWith("buildNdkBuild")) {
         dependsOn(downloadBootstrap)
+    }
+    if (name == "testReleaseUnitTest") {
+        dependsOn(downloadBootstrap)
+        inputs.file(bootstrapArchive)
+        systemProperty("rustermux.bootstrapArchive", bootstrapArchive.absolutePath)
     }
 }
 

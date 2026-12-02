@@ -29,20 +29,21 @@ public class AppIconsTest {
         TermuxConfig config = TermuxConfig.get(context);
         Button control = new Button(context);
         String label = "Toggle keyboard";
+        int previous = config.snapshot().get(ConfigKeys.ICON_KEYBOARD);
         try {
             int keyboardGlyph = 0xf030c;
-            assertTrue(config.setTransient(ConfigKeys.ICON_KEYBOARD, keyboardGlyph));
+            assertTrue(config.set(ConfigKeys.ICON_KEYBOARD, keyboardGlyph));
             AppIcons.apply(control, AppIcons.Icon.KEYBOARD, label);
             assertEquals(new String(Character.toChars(keyboardGlyph)), control.getText().toString());
             assertEquals(label, control.getContentDescription().toString());
 
-            assertTrue(config.setTransient(ConfigKeys.ICON_KEYBOARD, Character.MAX_CODE_POINT));
+            assertTrue(config.set(ConfigKeys.ICON_KEYBOARD, Character.MAX_CODE_POINT));
             AppIcons.apply(control, AppIcons.Icon.KEYBOARD, label);
             assertEquals(label, control.getText().toString());
             assertEquals(label, control.getContentDescription().toString());
             assertTrue(control.getMinimumHeight() >= NativeViews.dp(context, 48));
         } finally {
-            config.setTransient(ConfigKeys.ICON_KEYBOARD, null);
+            config.set(ConfigKeys.ICON_KEYBOARD, previous);
         }
     }
 }

@@ -2,7 +2,6 @@
 #include <ctime>
 #include <cerrno>
 #include <jni.h>
-#include <sstream>
 #include <string>
 #include <unistd.h>
 
@@ -31,37 +30,6 @@ string jstring_to_stdstr(JNIEnv *env, jstring jString) {
     return stdString;
 }
 
-/* Get characters before first occurrence of the delim in a std:string. */
-string get_string_till_first_delim(string str, char delim) {
-    if (!str.empty()) {
-        stringstream cmdline_args(str);
-        string tmp;
-        if (getline(cmdline_args, tmp, delim))
-            return tmp;
-    }
-    return "";
-}
-
-/* Replace `\0` values with spaces in a std:string. */
-string replace_null_with_space(string str) {
-    if (str.empty())
-        return "";
-
-    stringstream tokens(str);
-    string tmp;
-    string str_spaced;
-    while (getline(tokens, tmp, '\0')){
-        str_spaced.append(" " + tmp);
-    }
-
-    if (!str_spaced.empty()) {
-        if (str_spaced.front() == ' ')
-            str_spaced.erase(0, 1);
-    }
-
-    return str_spaced;
-}
-
 /* Get class name of a jclazz object with a call to `Class.getName()`. */
 string get_class_name(JNIEnv *env, jclass clazz) {
     jclass classClass = env->FindClass("java/lang/Class");
@@ -70,39 +38,6 @@ string get_class_name(JNIEnv *env, jclass clazz) {
     return jstring_to_stdstr(env, className);
 }
 
-
-
-/*
- * Get /proc/[pid]/cmdline for a process with pid.
- *
- * https://manpages.debian.org/testing/manpages/proc.5.en.html
- */
-string get_process_cmdline(const pid_t pid) {
-    string cmdline;
-    char buf[BUFSIZ];
-    size_t len;
-    char procfile[BUFSIZ];
-    sprintf(procfile, "/proc/%d/cmdline", pid);
-    FILE *fp = fopen(procfile, "rb");
-    if (fp) {
-        while ((len = fread(buf, 1, sizeof(buf), fp)) > 0) {
-            cmdline.append(buf, len);
-        }
-        fclose(fp);
-    }
-
-    return cmdline;
-}
-
-/* Extract process name from /proc/[pid]/cmdline value of a process. */
-string get_process_name_from_cmdline(string cmdline) {
-    return get_string_till_first_delim(cmdline, '\0');
-}
-
-/* Replace `\0` values with spaces in /proc/[pid]/cmdline value of a process. */
-string get_process_cmdline_spaced(string cmdline) {
-    return replace_null_with_space(cmdline);
-}
 
 
 /* Send an ERROR log message to android logcat. */
@@ -232,23 +167,6 @@ string setIntField(JNIEnv *env, jobject obj, jclass clazz, const string fieldNam
 
     return "";
 }
-
-/* Set String fieldName field for clazz to value. */
-string setStringField(JNIEnv *env, jobject obj, jclass clazz, const string fieldName, const string value) {
-    jfieldID field = env->GetFieldID(clazz, fieldName.c_str(), "Ljava/lang/String;");
-    if (checkJniException(env)) return JNI_EXCEPTION;
-    if (!field) {
-        return "Failed to get String \"" + string(fieldName) + "\" field of \"" +
-               get_class_name(env, clazz) + "\" class to set value \"" + value + "\"";
-    }
-
-    env->SetObjectField(obj, field, env->NewStringUTF(value.c_str()));
-    if (checkJniException(env)) return JNI_EXCEPTION;
-
-    return "";
-}
-
-
 
 extern "C"
 JNIEXPORT jobject JNICALL
@@ -554,9 +472,6 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNI
     }
 
     // Fill "com.termux.shared.net.socket.local.PeerCred" object.
-    // The pid, uid and gid will always be set based on ucred.
-    // The pname and cmdline will only be set if current process has access to "/proc/[pid]/cmdline"
-    // of peer process. Processes of other users/apps are not normally accessible.
     jclass peerCredClazz = env->GetObjectClass(peerCred);
     if (checkJniException(env)) return NULL;
     if (!peerCredClazz) {
@@ -581,21 +496,6 @@ Java_com_termux_shared_net_socket_local_LocalSocketManager_getPeerCredNative(JNI
     if (!error.empty()) {
         if (error == JNI_EXCEPTION) return NULL;
         return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-    }
-
-    string cmdline = get_process_cmdline(cred.pid);
-    if (!cmdline.empty()) {
-        error = setStringField(env, peerCred, peerCredClazz, "pname", get_process_name_from_cmdline(cmdline));
-        if (!error.empty()) {
-            if (error == JNI_EXCEPTION) return NULL;
-            return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-        }
-
-        error = setStringField(env, peerCred, peerCredClazz, "cmdline", get_process_cmdline_spaced(cmdline));
-        if (!error.empty()) {
-            if (error == JNI_EXCEPTION) return NULL;
-            return getJniResult(env, logTitle, -1, "getPeerCredNative(): " + error);
-        }
     }
 
     // Return success since PeerCred was filled successfully

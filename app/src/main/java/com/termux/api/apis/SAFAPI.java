@@ -1,5 +1,8 @@
 package com.termux.api.apis;
 
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
@@ -8,15 +11,11 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.FileUtils;
 import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
 import android.util.JsonWriter;
-
-import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.documentfile.provider.DocumentFile;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
-import com.termux.shared.logger.Logger;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -24,314 +23,251 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 
-public class SAFAPI {
+/** Accesses documents reachable through Android's Storage Access Framework. */
+public final class SAFAPI {
+    private static final String[] DOCUMENT_COLUMNS = {
+        Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+        Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE
+    };
 
-    private static final String LOG_TAG = "SAFAPI";
+    private SAFAPI() {}
 
-    public static class SAFActivity extends AppCompatActivity {
-
-        private boolean resultReturned = false;
-
-        private static final String LOG_TAG = "SAFActivity";
+    public static class SAFActivity extends Activity {
+        private static final int PICK_DIRECTORY = 1;
+        private static final int ACCESS_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
 
         @Override
-        protected void onCreate(@Nullable Bundle savedInstanceState) {
-            Logger.logDebug(LOG_TAG, "onCreate");
-
+        protected void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            startActivityForResult(i, 0);
-        }
-
-        @Override
-        protected void onDestroy() {
-            Logger.logDebug(LOG_TAG, "onDestroy");
-
-            super.onDestroy();
-            finishAndRemoveTask();
-            if (! resultReturned) {
-                ResultReturner.returnData(this, getIntent(), out -> out.write(""));
-                resultReturned = true;
+            if (savedInstanceState != null) return;
+            try {
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(ACCESS_FLAGS
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                startActivityForResult(picker, PICK_DIRECTORY);
+            } catch (ActivityNotFoundException | SecurityException exception) {
+                ResultReturner.returnError(this, getIntent(), "Android could not open the directory picker");
             }
         }
 
         @Override
-        protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-            Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode);
-
+        protected void onActivityResult(int requestCode, int resultCode, Intent data) {
             super.onActivityResult(requestCode, resultCode, data);
-            if (data != null) {
-                Uri uri = data.getData();
-                if (uri != null) {
-                    getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                    resultReturned = true;
-                    ResultReturner.returnData(this, getIntent(), out -> out.println(data.getDataString()));
-                }
+            if (requestCode != PICK_DIRECTORY) return;
+            Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+            if (uri == null) {
+                ResultReturner.returnData(this, getIntent(), null);
+                return;
             }
-            finish();
+
+            boolean read = (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+            boolean write = (data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
+            try {
+                if (!DocumentsContract.isTreeUri(uri) || (!read && !write)) {
+                    ResultReturner.returnError(this, getIntent(), "The selected directory did not grant access");
+                    return;
+                }
+                int grants = (read ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0)
+                    | (write ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0);
+                getContentResolver().takePersistableUriPermission(uri, grants);
+                ResultReturner.returnData(this, getIntent(), out -> out.println(uri));
+            } catch (IllegalArgumentException | SecurityException exception) {
+                ResultReturner.returnError(this, getIntent(), "Android could not retain access to the selected directory");
+            }
         }
     }
 
-    public static void onReceive(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        Logger.logDebug(LOG_TAG, "onReceive");
-
+    public static void onReceive(TermuxApiReceiver receiver, Context context, Intent intent) {
         String method = intent.getStringExtra("safmethod");
         if (method == null) {
-            Logger.logError(LOG_TAG, "safmethod extra null");
+            ResultReturner.returnError(receiver, intent, "Missing SAF method");
             return;
         }
+        ContentResolver resolver = context.getContentResolver();
         try {
             switch (method) {
                 case "getManagedDocumentTrees":
-                    getManagedDocumentTrees(apiReceiver, context, intent);
+                    listManagedTrees(receiver, resolver, intent);
                     break;
                 case "manageDocumentTree":
-                    manageDocumentTree(context, intent);
+                    Intent picker = new Intent(context, SAFActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ResultReturner.copyIntentExtras(intent, picker);
+                    context.startActivity(picker);
                     break;
                 case "writeDocument":
-                    writeDocument(apiReceiver, context, intent);
+                    writeDocument(receiver, resolver, intent, documentUri(intent, "uri", false));
                     break;
                 case "createDocument":
-                    createDocument(apiReceiver, context, intent);
+                    createDocument(receiver, resolver, intent, documentUri(intent, "treeuri", true));
                     break;
                 case "readDocument":
-                    readDocument(apiReceiver, context, intent);
+                    readDocument(receiver, resolver, intent, documentUri(intent, "uri", false));
                     break;
                 case "listDirectory":
-                    listDirectory(apiReceiver, context, intent);
+                    listDirectory(receiver, resolver, intent, documentUri(intent, "treeuri", true));
                     break;
                 case "removeDocument":
-                    removeDocument(apiReceiver, context, intent);
+                    removeDocument(receiver, resolver, intent);
                     break;
                 case "statURI":
-                    statURI(apiReceiver, context, intent);
+                    stat(receiver, resolver, intent, documentUri(intent, "uri", false));
                     break;
                 default:
-                    Logger.logError(LOG_TAG, "Unrecognized safmethod: " + "'" + method + "'");
+                    ResultReturner.returnError(receiver, intent, "Unsupported SAF method: " + method);
             }
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Error in SAFAPI", e);
+        } catch (IllegalArgumentException exception) {
+            if ("readDocument".equals(method) || "writeDocument".equals(method)) {
+                ResultReturner.returnData(receiver, intent, out -> { throw new IOException(exception); });
+            } else {
+                ResultReturner.returnError(receiver, intent, exception.getMessage());
+            }
+        } catch (ActivityNotFoundException | SecurityException exception) {
+            ResultReturner.returnError(receiver, intent, "Android could not open the directory picker");
         }
     }
 
-    private static void getManagedDocumentTrees(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
-        {
+    private static Uri documentUri(Intent intent, String extra, boolean treeRequired) {
+        String value = intent.getStringExtra(extra);
+        if (value == null || value.isEmpty()) throw new IllegalArgumentException("Missing SAF document URI");
+        Uri uri = Uri.parse(value);
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || uri.getAuthority() == null
+            || (treeRequired && !DocumentsContract.isTreeUri(uri))) {
+            throw new IllegalArgumentException("Invalid SAF document URI");
+        }
+        return resolveTreeRoot(uri);
+    }
+
+    static Uri resolveTreeRoot(Uri uri) {
+        if (DocumentsContract.isTreeUri(uri) && uri.getPathSegments().size() == 2) {
+            return DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri));
+        }
+        // Reject content URIs that lack a document ID, including child-collection URIs.
+        int segments = uri.getPathSegments().size();
+        if (segments < 2 || !"document".equals(uri.getPathSegments().get(segments - 2))) {
+            throw new IllegalArgumentException("Invalid SAF document URI");
+        }
+        DocumentsContract.getDocumentId(uri);
+        return uri;
+    }
+
+    private static void listManagedTrees(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent) {
+        ResultReturner.returnData(receiver, intent, new ResultReturner.ResultJsonWriter() {
             @Override
             public void writeJson(JsonWriter out) throws Exception {
                 out.beginArray();
-                for (UriPermission p : context.getContentResolver().getPersistedUriPermissions()) {
-                    statDocument(out, context, treeUriToDocumentUri(p.getUri()));
+                for (UriPermission grant : resolver.getPersistedUriPermissions()) {
+                    if (!grant.isReadPermission() || !DocumentsContract.isTreeUri(grant.getUri())) continue;
+                    Uri uri = resolveTreeRoot(grant.getUri());
+                    try (Cursor cursor = query(resolver, uri)) {
+                        if (cursor.moveToFirst()) writeDocumentInfo(out, cursor, uri);
+                    } catch (FileNotFoundException | SecurityException ignored) {
+                        // The provider may have removed a directory without revoking its persisted grant.
+                    }
                 }
                 out.endArray();
             }
         });
     }
 
-    private static void manageDocumentTree(Context context, Intent intent) {
-        Intent i = new Intent(context, SAFActivity.class);
-        i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        ResultReturner.copyIntentExtras(intent, i);
-        context.startActivity(i);
-    }
-
-    private static void writeDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        String uri = intent.getStringExtra("uri");
-        if (uri == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
-            return;
-        }
-        DocumentFile f = DocumentFile.fromSingleUri(context, Uri.parse(uri));
-        if (f == null) {
-            return;
-        }
-        writeDocumentFile(apiReceiver, context, intent, f);
-    }
-
-    private static void createDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        String treeURIString = intent.getStringExtra("treeuri");
-        if (treeURIString == null) {
-            Logger.logError(LOG_TAG, "treeuri extra null");
-            return;
-        }
+    private static void createDocument(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri parent) {
         String name = intent.getStringExtra("filename");
-        if (name == null) {
-            Logger.logError(LOG_TAG, "filename extra null");
+        if (name == null || name.isEmpty()) {
+            ResultReturner.returnError(receiver, intent, "Missing SAF document name");
             return;
         }
         String mime = intent.getStringExtra("mimetype");
-        if (mime == null) {
-            mime = "application/octet-stream";
-        }
-        Uri treeURI = Uri.parse(treeURIString);
-        String id = DocumentsContract.getTreeDocumentId(treeURI);
-        try {
-            id = DocumentsContract.getDocumentId(Uri.parse(treeURIString));
-        } catch (IllegalArgumentException ignored) {}
-        final String finalMime = mime;
-        final String finalId = id;
-        ResultReturner.returnData(apiReceiver, intent, out ->
-                out.println(DocumentsContract.createDocument(context.getContentResolver(), DocumentsContract.buildDocumentUriUsingTree(treeURI, finalId), finalMime, name).toString())
-        );
-    }
-
-    private static void readDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        String uri = intent.getStringExtra("uri");
-        if (uri == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
-            return;
-        }
-        DocumentFile f = DocumentFile.fromSingleUri(context, Uri.parse(uri));
-        if (f == null) {
-            return;
-        }
-        returnDocumentFile(apiReceiver, context, intent, f);
-    }
-
-    private static void listDirectory(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        String treeURIString = intent.getStringExtra("treeuri");
-        if (treeURIString == null) {
-            Logger.logError(LOG_TAG, "treeuri extra null");
-            return;
-        }
-        Uri treeURI = Uri.parse(treeURIString);
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
-        {
-            @Override
-            public void writeJson(JsonWriter out) throws Exception {
-                out.beginArray();
-                String id = DocumentsContract.getTreeDocumentId(treeURI);
-                try {
-                    id = DocumentsContract.getDocumentId(Uri.parse(treeURIString));
-                } catch (IllegalArgumentException ignored) {}
-                try (Cursor c = context.getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(treeURIString), id), new String[] {
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID }, null, null, null)) {
-                    while (c.moveToNext()) {
-                        String documentId = c.getString(0);
-                        Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeURI, documentId);
-                        statDocument(out, context, documentUri);
-                    }
-                } catch (UnsupportedOperationException ignored) { }
-                out.endArray();
-            }
+        ResultReturner.returnData(receiver, intent, out -> {
+            Uri created = DocumentsContract.createDocument(resolver, parent,
+                mime == null ? "application/octet-stream" : mime, name);
+            if (created == null) throw new IOException("Document provider did not create the file");
+            out.println(created);
         });
     }
 
-    private static void statURI(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        String uriString = intent.getStringExtra("uri");
-        if (uriString == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
-            return;
-        }
-        Uri docUri = treeUriToDocumentUri(Uri.parse(uriString));
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.ResultJsonWriter()
-        {
+    private static void readDocument(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri uri) {
+        ResultReturner.returnData(receiver, intent, new ResultReturner.BinaryOutput() {
             @Override
-            public void writeJson(JsonWriter out) throws Exception {
-                statDocument(out, context, Uri.parse(docUri.toString()));
-            }
-        });
-    }
-
-
-    private static void removeDocument(TermuxApiReceiver apiReceiver, Context context, Intent intent) {
-        String uri = intent.getStringExtra("uri");
-        if (uri == null) {
-            Logger.logError(LOG_TAG, "uri extra null");
-            return;
-        }
-        ResultReturner.returnData(apiReceiver, intent, out -> {
-            try {
-                if (DocumentsContract.deleteDocument(context.getContentResolver(), Uri.parse(uri))) {
-                    out.println(0);
-                } else {
-                    out.println(1);
+            public void writeResult(OutputStream out) throws IOException {
+                try (InputStream input = resolver.openInputStream(uri)) {
+                    if (input == null) throw new IOException("Document provider did not open the file");
+                    FileUtils.copy(input, out);
                 }
-            } catch (FileNotFoundException | IllegalArgumentException e ) {
+            }
+        });
+    }
+
+    private static void writeDocument(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri uri) {
+        ResultReturner.returnData(receiver, intent, new ResultReturner.WithInput() {
+            @Override
+            public void writeResult(PrintWriter unused) throws IOException {
+                try (OutputStream output = resolver.openOutputStream(uri, "rwt")) {
+                    if (output == null) throw new IOException("Document provider did not open the file for writing");
+                    FileUtils.copy(in, output);
+                }
+            }
+        });
+    }
+
+    private static void listDirectory(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri parent) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(parent, DocumentsContract.getDocumentId(parent));
+        ResultReturner.returnData(receiver, intent, new ResultReturner.ResultJsonWriter() {
+            @Override
+            public void writeJson(JsonWriter out) throws Exception {
+                try (Cursor cursor = query(resolver, children)) {
+                    int id = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
+                    out.beginArray();
+                    while (cursor.moveToNext()) {
+                        Uri uri = DocumentsContract.buildDocumentUriUsingTree(parent, cursor.getString(id));
+                        writeDocumentInfo(out, cursor, uri);
+                    }
+                    out.endArray();
+                }
+            }
+        });
+    }
+
+    private static void stat(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri uri) {
+        ResultReturner.returnData(receiver, intent, new ResultReturner.ResultJsonWriter() {
+            @Override
+            public void writeJson(JsonWriter out) throws Exception {
+                try (Cursor cursor = query(resolver, uri)) {
+                    if (!cursor.moveToFirst()) throw new FileNotFoundException("Document no longer exists");
+                    writeDocumentInfo(out, cursor, uri);
+                }
+            }
+        });
+    }
+
+    private static void removeDocument(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent) {
+        ResultReturner.returnData(receiver, intent, out -> {
+            try {
+                out.println(DocumentsContract.deleteDocument(resolver, documentUri(intent, "uri", false)) ? 0 : 1);
+            } catch (FileNotFoundException | IllegalArgumentException | SecurityException exception) {
                 out.println(2);
             }
         });
     }
 
-
-    private static Uri treeUriToDocumentUri(Uri tree) {
-        String id = DocumentsContract.getTreeDocumentId(tree);
-        try {
-            id = DocumentsContract.getDocumentId(tree);
-        } catch (IllegalArgumentException ignored) {}
-        return DocumentsContract.buildDocumentUriUsingTree(tree, id);
+    private static Cursor query(ContentResolver resolver, Uri uri) throws FileNotFoundException {
+        Cursor cursor = resolver.query(uri, DOCUMENT_COLUMNS, null, null, null);
+        if (cursor == null) throw new FileNotFoundException("Document provider returned no result");
+        return cursor;
     }
 
-    private static void statDocument(JsonWriter out, Context context, Uri uri) throws Exception {
-        try (Cursor c = context.getContentResolver().query(uri, null, null, null, null)) {
-            if (c == null || c.getCount() == 0) {
-                return;
-            }
-            int index;
-            String mime = null;
-            c.moveToNext();
-            out.beginObject();
-
-            index = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-            if (index >= 0) {
-                out.name("name");
-                out.value(c.getString(index));
-            }
-
-            index = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
-            if (index >= 0) {
-                out.name("type");
-                mime = c.getString(index);
-                out.value(mime);
-            }
-
-            out.name("uri");
-            out.value(uri.toString());
-
-            index = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
-            if (index >= 0) {
-                out.name("last_modified");
-                out.value(c.getLong(index));
-            }
-
-            if (mime != null && !DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                index = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-                if (index >= 0) {
-                    out.name("length");
-                    out.value(c.getInt(index));
-                }
-            }
-
-            out.endObject();
+    private static void writeDocumentInfo(JsonWriter out, Cursor cursor, Uri uri) throws IOException {
+        out.beginObject();
+        int name = cursor.getColumnIndex(Document.COLUMN_DISPLAY_NAME);
+        if (name >= 0) out.name("name").value(cursor.getString(name));
+        int type = cursor.getColumnIndex(Document.COLUMN_MIME_TYPE);
+        String mime = type < 0 ? null : cursor.getString(type);
+        if (type >= 0) out.name("type").value(mime);
+        out.name("uri").value(uri.toString());
+        int modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED);
+        if (modified >= 0) out.name("last_modified").value(cursor.getLong(modified));
+        int size = cursor.getColumnIndex(Document.COLUMN_SIZE);
+        if (size >= 0 && mime != null && !Document.MIME_TYPE_DIR.equals(mime)) {
+            out.name("length").value(cursor.getLong(size));
         }
+        out.endObject();
     }
-
-    private static void returnDocumentFile(TermuxApiReceiver apiReceiver, Context context, Intent intent, DocumentFile f) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.BinaryOutput()
-        {
-            @Override
-            public void writeResult(OutputStream out) throws Exception {
-                try (InputStream in = context.getContentResolver().openInputStream(f.getUri())) {
-                    writeInputStreamToOutputStream(in, out);
-                }
-            }
-        });
-    }
-
-    private static void writeDocumentFile(TermuxApiReceiver apiReceiver, Context context, Intent intent, DocumentFile f) {
-        ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithInput()
-        {
-            @Override
-            public void writeResult(PrintWriter unused) throws Exception {
-                try (OutputStream out = context.getContentResolver().openOutputStream(f.getUri(), "rwt")) {
-                    writeInputStreamToOutputStream(in, out);
-                }
-            }
-        });
-    }
-
-    private static void writeInputStreamToOutputStream(InputStream in, OutputStream out) throws IOException {
-        FileUtils.copy(in, out);
-    }
-
 }

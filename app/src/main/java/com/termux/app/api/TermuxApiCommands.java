@@ -8,12 +8,19 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 
 import java.io.ByteArrayOutputStream;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 /** Installs the APK's API and settings wrappers outside the package manager's prefix. */
 public final class TermuxApiCommands {
@@ -35,6 +42,13 @@ public final class TermuxApiCommands {
                 throw new IOException("APK API executable is missing or inaccessible: " + nativeClient);
             }
 
+            for (File directory : new File[]{root, bin, libexec}) {
+                Files.createDirectories(directory.toPath());
+                if (!Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("Invalid bundled commands directory");
+                }
+            }
+
             String state = nativeClient.getAbsolutePath() + "\n" +
                 new File(context.getApplicationInfo().sourceDir).lastModified() + "\n";
             if (bin.isDirectory() && launcher.canExecute() && marker.isFile()) {
@@ -44,9 +58,11 @@ public final class TermuxApiCommands {
             }
 
             installAssets(context, "bin", bin);
-            installAssets(context, "libexec", libexec);
             installScript(context, "shell/termux-reload-settings", new File(bin, "termux-reload-settings"));
             installLauncher(nativeClient, launcher);
+            try (InputStream fingerprints = context.getAssets().open(ASSET_PATH + "/retired-wrappers.sha256")) {
+                removeRetiredWrappers(root.toPath(), fingerprints);
+            }
             writeFile(marker, state, 0600);
         } catch (IOException | ErrnoException e) {
             Logger.logError(LOG_TAG, "Could not install the bundled Termux API commands: " + e);
@@ -55,10 +71,6 @@ public final class TermuxApiCommands {
 
     private static void installAssets(Context context, String subdirectory, File outputDirectory)
         throws IOException, ErrnoException {
-        if (!outputDirectory.mkdirs() && !outputDirectory.isDirectory()) {
-            throw new IOException("Could not create " + outputDirectory);
-        }
-
         String assetDirectory = ASSET_PATH + "/" + subdirectory;
         String[] assets = context.getAssets().list(assetDirectory);
         if (assets == null || assets.length == 0) {
@@ -67,6 +79,50 @@ public final class TermuxApiCommands {
 
         for (String name : assets) {
             installScript(context, assetDirectory + "/" + name, new File(outputDirectory, name));
+        }
+    }
+
+    static void removeRetiredWrappers(Path root, InputStream fingerprints) throws IOException {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(fingerprints, StandardCharsets.US_ASCII))) {
+            String record;
+            while ((record = reader.readLine()) != null) {
+                if (record.isEmpty() || record.startsWith("#")) continue;
+                String[] parts = record.split(" ");
+                if (parts.length < 2 || !parts[0].matches("(bin|libexec)/termux-[a-z0-9-]+")) {
+                    throw new IOException("Invalid retired wrapper fingerprint record");
+                }
+                Path wrapper = root.resolve(parts[0]);
+                if (!Files.isDirectory(wrapper.getParent(), LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isRegularFile(wrapper, LinkOption.NOFOLLOW_LINKS)
+                    || Files.size(wrapper) > 64 * 1024) continue;
+
+                byte[] content;
+                try (InputStream input = Files.newInputStream(wrapper, LinkOption.NOFOLLOW_LINKS)) {
+                    content = input.readNBytes(64 * 1024 + 1);
+                }
+                String digest = sha256(content);
+                for (int i = 1; i < parts.length; i++) {
+                    if (digest.equals(parts[i])) {
+                        Files.deleteIfExists(wrapper);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static String sha256(byte[] content) {
+        try {
+            byte[] bytes = MessageDigest.getInstance("SHA-256").digest(content);
+            StringBuilder digest = new StringBuilder(bytes.length * 2);
+            for (byte value : bytes) {
+                digest.append(Character.forDigit((value >> 4) & 0xf, 16));
+                digest.append(Character.forDigit(value & 0xf, 16));
+            }
+            return digest.toString();
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Missing SHA-256 implementation", exception);
         }
     }
 

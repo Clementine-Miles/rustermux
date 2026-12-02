@@ -1,13 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="DialogTheme" parent="Theme.AppCompat.Light.Dialog.Alert">
-        <item name="windowNoTitle">true</item>
-    </style>
-
-    <style name="DialogTheme.Dark" parent="Theme.AppCompat.Dialog.Alert">
-        <item name="windowNoTitle">true</item>
-    </style>
-
     <style name="TransparentTheme" parent="@style/Theme.AppCompat.Light">
         <item name="android:background">@android:color/transparent</item>
         <item name="background">@android:color/transparent</item>

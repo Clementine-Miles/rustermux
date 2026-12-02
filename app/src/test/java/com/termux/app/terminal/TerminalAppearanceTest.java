@@ -67,15 +67,15 @@ public class TerminalAppearanceTest {
         assertTrue(config.set(ConfigKeys.UI_BACKGROUND, "#010203"));
         selectPalette("custom", 0xff123456, 0xffabcdef);
         TerminalColorScheme colors = new TerminalColorScheme();
-        appearance.applyColorScheme(colors);
+        appearance.applyColorScheme(colors, config.snapshot());
         assertEquals(0xffaabbcc, colors.selectionColor());
     }
 
     @Test
     public void fontChoiceUsesBundledOrValidatedCustomPaths() throws Exception {
-        assertEquals("appearance/fonts/HackNerdFontMono-Regular.ttf", fontSource(appearance.loadFont()));
+        assertEquals("appearance/fonts/HackNerdFontMono-Regular.ttf", fontSource(appearance.loadFont(config.snapshot())));
         assertTrue(appearance.select(FONT, "jetbrains-mono"));
-        assertEquals("appearance/fonts/JetBrains-Mono.ttf", fontSource(appearance.loadFont()));
+        assertEquals("appearance/fonts/JetBrains-Mono.ttf", fontSource(appearance.loadFont(config.snapshot())));
         Path customFont = config.customFont("~/local.ttf").toPath();
         Files.deleteIfExists(customFont);
         try (InputStream font = context.getAssets().open("appearance/fonts/JetBrains-Mono.ttf")) {
@@ -83,7 +83,7 @@ public class TerminalAppearanceTest {
         }
         assertTrue(config.set(ConfigKeys.FONT_PATH, "~/local.ttf"));
         assertTrue(appearance.select(FONT, "custom"));
-        assertTrue(fontSource(appearance.loadFont()).endsWith("local.ttf"));
+        assertTrue(fontSource(appearance.loadFont(config.snapshot())).endsWith("local.ttf"));
     }
 
     @Test
@@ -93,7 +93,7 @@ public class TerminalAppearanceTest {
         modified.tryParseColor(1, "#ff0000");
         modified.tryParseColor(TextStyle.COLOR_INDEX_BACKGROUND, "#112233");
         assertTrue(appearance.select(COLOR_SCHEME, "gruvbox-light"));
-        appearance.applyColorScheme(TerminalColors.COLOR_SCHEME);
+        appearance.applyColorScheme(TerminalColors.COLOR_SCHEME, config.snapshot());
         modified.refreshDefaults();
         unmodified.refreshDefaults();
         assertEquals(0xffff0000, modified.mCurrentColors[1]);
@@ -110,7 +110,7 @@ public class TerminalAppearanceTest {
 
     private void assertPalette(int background, int foreground) {
         TerminalColorScheme colors = new TerminalColorScheme();
-        appearance.applyColorScheme(colors);
+        appearance.applyColorScheme(colors, config.snapshot());
         assertEquals(background, colors.mDefaultColors[TextStyle.COLOR_INDEX_BACKGROUND]);
         assertEquals(foreground, colors.mDefaultColors[TextStyle.COLOR_INDEX_FOREGROUND]);
     }

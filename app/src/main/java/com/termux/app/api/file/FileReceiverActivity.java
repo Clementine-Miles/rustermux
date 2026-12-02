@@ -23,7 +23,8 @@ import com.termux.shared.termux.TermuxConstants.TERMUX_APP;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 import com.termux.app.TermuxService;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
+import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TermuxConfig;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -258,12 +259,12 @@ public class FileReceiverActivity extends AppCompatActivity {
         new Thread() {
             @Override
             public void run() {
-                TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
+                TermuxConfig.Snapshot settings = TermuxConfig.get(context).snapshot();
 
                 String errmsg;
                 boolean state;
 
-                state = !properties.isFileShareReceiverDisabled();
+                state = !settings.get(ConfigKeys.FILE_SHARE_DISABLED);
                 Logger.logVerbose(LOG_TAG, "Setting " + TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME + " component state to " + state);
                 errmsg = PackageUtils.setComponentState(context,TermuxConstants.TERMUX_PACKAGE_NAME,
                     TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME,
@@ -271,7 +272,7 @@ public class FileReceiverActivity extends AppCompatActivity {
                 if (errmsg != null)
                     Logger.logError(LOG_TAG, errmsg);
 
-                state = !properties.isFileViewReceiverDisabled();
+                state = !settings.get(ConfigKeys.FILE_VIEW_DISABLED);
                 Logger.logVerbose(LOG_TAG, "Setting " + TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME + " component state to " + state);
                 errmsg = PackageUtils.setComponentState(context,TermuxConstants.TERMUX_PACKAGE_NAME,
                     TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME,

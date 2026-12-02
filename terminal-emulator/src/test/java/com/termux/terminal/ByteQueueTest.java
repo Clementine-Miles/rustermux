@@ -2,6 +2,10 @@ package com.termux.terminal;
 
 import junit.framework.TestCase;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 public class ByteQueueTest extends TestCase {
 
 	private static void assertArrayEquals(byte[] expected, byte[] actual) {
@@ -62,6 +66,48 @@ public class ByteQueueTest extends TestCase {
 	public void testReadNonBlocking() throws Exception {
 		ByteQueue q = new ByteQueue(10);
 		assertEquals(0, q.read(new byte[128], false));
+	}
+
+	public void testNonBlockingWriteIsWholeOrNothing() {
+		ByteQueue queue = new ByteQueue(4);
+		assertTrue(queue.tryWrite(new byte[]{1, 2, 3}, 0, 3));
+		assertFalse(queue.tryWrite(new byte[]{4, 5}, 0, 2));
+		byte[] read = new byte[3];
+		assertEquals(3, queue.read(read, false));
+		assertArrayEquals(new byte[]{1, 2, 3}, read);
+		assertTrue(queue.tryWrite(new byte[]{4, 5}, 0, 2));
+	}
+
+	public void testCloseReleasesFullProducerAndPreservesTail() throws Exception {
+		ByteQueue queue = new ByteQueue(2);
+		assertTrue(queue.write(new byte[]{1, 2}, 0, 2));
+		AtomicBoolean result = new AtomicBoolean(true);
+		CountDownLatch started = new CountDownLatch(1);
+		Thread producer = new Thread(() -> {
+			started.countDown();
+			result.set(queue.write(new byte[]{3}, 0, 1));
+		});
+		producer.setDaemon(true);
+		producer.start();
+		assertTrue(started.await(1, TimeUnit.SECONDS));
+		queue.close();
+		producer.join(1000);
+		assertFalse(producer.isAlive());
+		assertFalse(result.get());
+		byte[] tail = new byte[2];
+		assertEquals(2, queue.read(tail, false));
+		assertArrayEquals(new byte[]{1, 2}, tail);
+	}
+
+	public void testInterruptedReadRestoresInterrupt() {
+		ByteQueue queue = new ByteQueue(2);
+		Thread.currentThread().interrupt();
+		try {
+			assertEquals(-1, queue.read(new byte[1], true));
+			assertTrue(Thread.currentThread().isInterrupted());
+		} finally {
+			Thread.interrupted();
+		}
 	}
 
 }

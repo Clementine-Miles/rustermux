@@ -33,8 +33,10 @@ public final class ConfigKeys {
 
     public static final Key<String> FONT = choice("fonts.family", "hack-nerd-font-mono", "jetbrains-mono", "custom");
     public static final Key<String> FONT_PATH = string("fonts.custom-path", "~/.termux/font.ttf", ConfigKeys::isFontPath);
+    public static final int MIN_FONT_SIZE = 4;
+    public static final int MAX_FONT_SIZE = 256;
     public static final Key<Integer> FONT_SIZE = register("fonts.size-px", 0,
-        value -> range(value, 0, 256, number -> number == 0 || number >= 4));
+        value -> range(value, 0, MAX_FONT_SIZE, number -> number == 0 || number >= MIN_FONT_SIZE));
     public static final Key<String> PALETTE = choice("colors.palette", "gruvbox-material-dark-medium",
         "gruvbox-dark", "gruvbox-light", "gruvbox-material-dark-hard", "gruvbox-material-dark-soft",
         "gruvbox-material-light-hard", "gruvbox-material-light-medium", "gruvbox-material-light-soft", "custom");

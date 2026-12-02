@@ -70,10 +70,26 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
 
     private static final String LOG_TAG = "TermuxActivityRootView";
 
-    private static int mStatusBarHeight;
+    private int mStatusBarHeight;
 
     public TermuxActivityRootView(Context context) {
         super(context);
+        setOnApplyWindowInsetsListener((view, insets) -> {
+            mStatusBarHeight = insets.getInsets(WindowInsets.Type.statusBars()).top;
+            return view.onApplyWindowInsets(insets);
+        });
+    }
+
+    public void resetKeyboardMargin() {
+        marginBottom = null;
+        lastMarginBottom = null;
+        if (getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) getLayoutParams();
+            if (params.bottomMargin != 0) {
+                params.bottomMargin = 0;
+                setLayoutParams(params);
+            }
+        }
     }
 
     public void setActivity(TermuxActivity activity) {
@@ -271,15 +287,6 @@ public class TermuxActivityRootView extends LinearLayout implements ViewTreeObse
                 if (root_view_logging_enabled)
                     Logger.logVerbose(LOG_TAG, "Bottom margin already equals " + pxHidden);
             }
-        }
-    }
-
-    public static class WindowInsetsListener implements View.OnApplyWindowInsetsListener {
-        @Override
-        public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-            mStatusBarHeight =  insets.getInsets(WindowInsets.Type.statusBars()).top;
-            // Let view window handle insets however it wants
-            return v.onApplyWindowInsets(insets);
         }
     }
 

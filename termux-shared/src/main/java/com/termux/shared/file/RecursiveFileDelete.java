@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystemException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -17,12 +18,18 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 
-final class RecursiveFileDelete {
+public final class RecursiveFileDelete {
     private static final int MAX_OPEN_DIRECTORY_DEPTH = 256;
 
     private RecursiveFileDelete() {}
+
+    /** Removes an application-owned directory without following symbolic links. */
+    public static void deleteDirectoryIfPresent(Path path) throws IOException {
+        delete(path, false, true);
+    }
 
     /** Checks the target without resolving a symbolic link at its final component. */
     static Path checkedPath(Path path) throws IOException {
@@ -136,7 +143,7 @@ final class RecursiveFileDelete {
 
     private static void deleteTree(Path root, boolean keepRoot, boolean expectedDirectory,
                                    List<IOException> failures) throws IOException {
-        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+        Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), MAX_OPEN_DIRECTORY_DEPTH, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
                 if (directory.equals(root) && !expectedDirectory) {
@@ -147,7 +154,9 @@ final class RecursiveFileDelete {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                if (expectedDirectory && file.equals(root)) {
+                if (attributes.isDirectory()) {
+                    failures.add(new FileSystemException(file.toString(), null, "Directory tree is too deep to delete safely"));
+                } else if (expectedDirectory && file.equals(root)) {
                     failures.add(new NotDirectoryException(file.toString()));
                 } else {
                     delete(file);

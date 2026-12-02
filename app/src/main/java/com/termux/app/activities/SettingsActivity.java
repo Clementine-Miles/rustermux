@@ -100,14 +100,14 @@ public final class SettingsActivity extends AppCompatActivity {
         setResult(RESULT_OK);
     }
 
-    private <T> boolean updateSetting(ConfigKeys.Key<T> key, T value) {
-        if (config.set(key, value)) {
-            config.setTransient(key, null);
-            onSettingsChanged();
-            return true;
-        }
-        showConfigStatus(R.string.settings_config_write_failed);
-        return false;
+    private <T> void updateSetting(ConfigKeys.Key<T> key, T value,
+                                   java.util.function.Consumer<Boolean> completion) {
+        config.setAsync(key, config.snapshot().get(key), value, success -> {
+            if (isDestroyed()) return;
+            if (success) onSettingsChanged();
+            else showConfigStatus(R.string.settings_config_write_failed);
+            completion.accept(success);
+        });
     }
 
     private void addHeading(int title) {
@@ -140,9 +140,11 @@ public final class SettingsActivity extends AppCompatActivity {
         styleRow(toggle);
         toggle.setChecked(config.snapshot().get(setting));
         toggle.setOnClickListener(view -> {
-            if (!updateSetting(setting, toggle.isChecked())) {
+            toggle.setEnabled(false);
+            updateSetting(setting, toggle.isChecked(), success -> {
                 toggle.setChecked(config.snapshot().get(setting));
-            }
+                toggle.setEnabled(true);
+            });
         });
         options.addView(toggle);
     }
@@ -190,7 +192,9 @@ public final class SettingsActivity extends AppCompatActivity {
             .setSingleChoiceItems(labels, selected, (dialog, which) -> {
                 dialog.dismiss();
                 int level = Integer.parseInt(levels[which].toString());
-                if (updateSetting(ConfigKeys.LOG_LEVEL, level)) Logger.setLogLevel(this, level);
+                updateSetting(ConfigKeys.LOG_LEVEL, level, success -> {
+                    if (success) Logger.setLogLevel(this, level);
+                });
             })
             .setNegativeButton(android.R.string.cancel, null)
             .show();

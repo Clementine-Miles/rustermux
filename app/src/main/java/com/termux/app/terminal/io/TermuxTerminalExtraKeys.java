@@ -36,7 +36,7 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
      * Set the terminal extra keys and style.
      */
     public void reloadExtraKeys() {
-        TermuxConfig.Snapshot settings = TermuxConfig.get(mActivity).snapshot();
+        TermuxConfig.Snapshot settings = mActivity.configuration();
         mExtraKeysInfo = new ExtraKeysInfo(settings.get(ConfigKeys.EXTRA_KEYS),
             settings.get(ConfigKeys.EXTRA_KEYS_STYLE), ExtraKeysConstants.CONTROL_CHARS_ALIASES);
     }

@@ -18,7 +18,6 @@ show_usage () {
 	echo "                           precedence over stdin. If content is not passed as"
 	echo "                           an argument or with stdin, then there will be a 3s delay."
 	echo "  --channel channel-id     Specifies the notification channel id this notification should be send on."
-	echo "                           On Android versions lower than 8.0 this is a no-op."
 	echo "                           Create custom channels with termux-notification-channel."
 	echo "                           If the channel id is invalid, the notification will not be send."
 	echo "  --group group            notification group (notifications with the same"
@@ -45,17 +44,11 @@ show_usage () {
 	echo "  --sound                  play a sound with the notification"
 	echo "  -t/--title title         notification title to show"
 	echo "  --vibrate pattern        vibrate pattern, comma separated as in 500,1000,200"
-	echo "  --type type              notification style to use (default/media)"
-	echo "Media actions (available with --type \"media\"):"
-	echo "  --media-next             action to execute on the media-next button"
-	echo "  --media-pause            action to execute on the media-pause button"
-	echo "  --media-play             action to execute on the media-play button"
-	echo "  --media-previous         action to execute on the media-previous button"
+	echo "  --type type              notification style (default)"
 	exit 0
 }
 
 show_help_actions () {
-	echo "This help refers to the arguments to options like --action, --on-delete, --button-1-action and --media-next."
 	echo
 	echo "All these commands take an action string as their argument, which is fed to \`dash -c\`."
 	echo "A few important things must be kept in mind when using actions:"
@@ -75,7 +68,7 @@ show_help_actions () {
 	echo " - if the action is a script, set it explicitly in the script (e.g. export PATH=\"\$HOME/bin:\$PATH\")"
 	echo " - or use something like --action \"bash -l -c 'command1; command2'\")."
 	echo
-	echo "On Android N or above, you can use the special variable \$REPLY in your actions to use Android's Direct Reply feature."
+	echo "You can use the special variable \$REPLY in your actions to use Android's Direct Reply feature."
 	echo "This prompts the user to enter some text directly in the notification, which is then substituted into your action."
 	echo " - termux-notification --button1 \"Answer\" --button1-action \"termux-toast \\\$REPLY\""
 	echo "will call the action:"
@@ -102,10 +95,6 @@ OPT_IMAGE_PATH=""
 OPT_LED_COLOR=""
 OPT_LED_OFF=""
 OPT_LED_ON=""
-OPT_MEDIA_NEXT=""
-OPT_MEDIA_PAUSE=""
-OPT_MEDIA_PLAY=""
-OPT_MEDIA_PREVIOUS=""
 OPT_ONGOING=""
 OPT_ON_DELETE_ACTION=""
 OPT_PRIORITY=""
@@ -124,7 +113,6 @@ button3:,button3-action:,\
 content:,channel:,group:,help,help-actions,\
 id:,icon:,image-path:,\
 led-color:,led-on:,led-off:,\
-media-previous:,media-next:,media-play:,media-pause:,\
 on-delete:,ongoing,\
 priority:,\
 sound,title:,type:,vibrate: \
@@ -153,10 +141,6 @@ while true; do
 		--led-color) OPT_LED_COLOR="$2"; shift 2;;
 		--led-off) OPT_LED_OFF="$2"; shift 2;;
 		--led-on) OPT_LED_ON="$2"; shift 2;;
-		--media-next) OPT_MEDIA_NEXT="$2"; shift 2;;
-		--media-pause) OPT_MEDIA_PAUSE="$2"; shift 2;;
-		--media-play) OPT_MEDIA_PLAY="$2"; shift 2;;
-		--media-previous) OPT_MEDIA_PREVIOUS="$2"; shift 2;;
 		--on-delete) OPT_ON_DELETE_ACTION="$2"; shift 2;;
 		--ongoing) OPT_ONGOING="true"; shift 1;;
 		--priority) OPT_PRIORITY="$2"; shift 2;;
@@ -169,6 +153,11 @@ while true; do
 done
 
 if [ $# != 0 ]; then echo "$SCRIPTNAME: too many arguments"; exit 1; fi
+
+if [ -n "$OPT_TYPE" ] && [ "$OPT_TYPE" != default ]; then
+	printf "%s: unsupported notification style: %s\n" "$SCRIPTNAME" "$OPT_TYPE" >&2
+	exit 2
+fi
 
 if [ "$OPT_ONGOING" == true ] && [ -z "$OPT_ID" ]; then
 	echo "Ongoing notifications without an ID are not removable."
@@ -193,10 +182,6 @@ if [ -n "$OPT_IMAGE_PATH" ]; then set -- "$@" --es image-path "$OPT_IMAGE_PATH";
 if [ -n "$OPT_LED_COLOR" ]; then set -- "$@" --es led-color "$OPT_LED_COLOR"; fi
 if [ -n "$OPT_LED_OFF" ]; then set -- "$@" --ei led-off "$OPT_LED_OFF"; fi
 if [ -n "$OPT_LED_ON" ]; then set -- "$@" --ei led-on "$OPT_LED_ON"; fi
-if [ -n "$OPT_MEDIA_NEXT" ]; then set -- "$@" --es media-next "$OPT_MEDIA_NEXT"; fi
-if [ -n "$OPT_MEDIA_PAUSE" ]; then set -- "$@" --es media-pause "$OPT_MEDIA_PAUSE"; fi
-if [ -n "$OPT_MEDIA_PLAY" ]; then set -- "$@" --es media-play "$OPT_MEDIA_PLAY"; fi
-if [ -n "$OPT_MEDIA_PREVIOUS" ]; then set -- "$@" --es media-previous "$OPT_MEDIA_PREVIOUS"; fi
 if [ -n "$OPT_ONGOING" ]; then set -- "$@" --ez ongoing "$OPT_ONGOING"; fi
 if [ -n "$OPT_ON_DELETE_ACTION" ]; then set -- "$@" --es on_delete_action "$OPT_ON_DELETE_ACTION"; fi
 if [ -n "$OPT_PRIORITY" ]; then set -- "$@" --es priority "$OPT_PRIORITY"; fi
@@ -206,12 +191,12 @@ if [ -n "$OPT_TYPE" ]; then set -- "$@" --es type "$OPT_TYPE"; fi
 if [ -n "$OPT_VIBRATE" ]; then set -- "$@" --ela vibrate "$OPT_VIBRATE"; fi
 
 # If content was not passed as an argument, then attempt to read from STDIN with a 3s timeout
-# Content argumOPT_CONTENT="$(echo "$OPT_CONTENT")" # trim trailing newlinesent takes precedence over STDIN
+# A content argument takes precedence over stdin.
 if [[ "$OPT_CONTENT_PASSED" != "1" ]]; then
 	set +e; IFS= read -t 3 -r -d '' OPT_CONTENT; set -e;
 fi
 
 # Trim trailing newlines
-OPT_CONTENT="$(echo "$OPT_CONTENT")"
+OPT_CONTENT="$(printf '%s' "$OPT_CONTENT")"
 
-echo "$OPT_CONTENT" | @TERMUX_API_ROOT@/libexec/termux-api Notification "$@"
+printf '%s\n' "$OPT_CONTENT" | @TERMUX_API_ROOT@/libexec/termux-api Notification "$@"

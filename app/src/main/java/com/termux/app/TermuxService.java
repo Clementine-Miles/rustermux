@@ -26,23 +26,24 @@ import com.termux.app.terminal.TermuxTerminalSessionServiceClient;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.net.uri.UriUtils;
 import com.termux.shared.shell.command.runner.app.AppShell;
-import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
+import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TermuxConfig;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 import com.termux.shared.termux.shell.TermuxShellUtils;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
-import com.termux.shared.termux.shell.TermuxShellManager;
-import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.notification.NotificationUtils;
 import com.termux.shared.android.PermissionUtils;
-import com.termux.shared.shell.command.ExecutionCommand;
-import com.termux.shared.shell.command.ExecutionCommand.Runner;
+import com.termux.shared.shell.command.ExecutionRequest;
+import com.termux.shared.shell.command.ExecutionRequest.Mode;
+import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Owns interactive PTYs and internal background commands for the app.
@@ -56,7 +57,7 @@ import java.util.List;
  * Optionally may hold a wake and a wifi lock, in which case that is shown in the notification - see
  * {@link #buildNotification()}.
  */
-public final class TermuxService extends Service implements AppShell.AppShellClient, TermuxSession.TermuxSessionClient {
+public final class TermuxService extends Service {
 
     /** This service is only bound from inside the same process and never uses IPC. */
     class LocalBinder extends Binder {
@@ -66,16 +67,18 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private final IBinder mBinder = new LocalBinder();
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
-    private final SessionRegistry<TermuxSession> sessions = new SessionRegistry<>();
+    private final SessionRegistry<TerminalSession> sessions = new SessionRegistry<>();
     private final List<AppShell> tasks = new ArrayList<>();
     private final TermuxTerminalSessionServiceClient terminalClient = new TermuxTerminalSessionServiceClient(this);
+    private final Runnable configObserver = this::applyCursorStyle;
 
     public static final int MAX_SESSIONS = 8;
     private static final int INITIAL_COLUMNS = 80;
     private static final int INITIAL_ROWS = 24;
 
     private TermuxTerminalSessionActivityClient activityClient;
-    private TermuxAppSharedProperties mProperties;
+    private TermuxConfig config;
+    private String appliedCursorStyle;
     private boolean activityBound;
     private boolean foreground;
 
@@ -92,9 +95,9 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     public void onCreate() {
         Logger.logVerbose(LOG_TAG, "onCreate");
 
-        // Get Termux app SharedProperties without loading from disk since TermuxApplication handles
-        // load and TermuxActivity handles reloads
-        mProperties = TermuxAppSharedProperties.getProperties();
+        config = TermuxConfig.get(this);
+        appliedCursorStyle = config.snapshot().get(ConfigKeys.CURSOR_STYLE);
+        config.addObserver(configObserver);
 
         runStartForeground();
     }
@@ -109,7 +112,6 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         String action = null;
         if (intent != null) {
-            Logger.logVerboseExtended(LOG_TAG, "Intent Received:\n" + IntentUtils.getIntentString(intent));
             action = intent.getAction();
         }
 
@@ -146,13 +148,14 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     public void onDestroy() {
         Logger.logVerbose(LOG_TAG, "onDestroy");
 
-        if (hasInitializedPrefix()) TermuxShellUtils.cleanTemporaryFilesOnExit();
+        config.removeObserver(configObserver);
+        if (tasks.isEmpty() && hasInitializedPrefix())
+            TermuxShellUtils.cleanTemporaryFilesOnExit(config.snapshot().get(ConfigKeys.TMP_CLEANUP_DAYS));
 
         actionReleaseWakeLock(false);
         if (!mWantsToStop)
-            killAllTermuxExecutionCommands();
+            stopSessions();
 
-        TermuxShellManager.onAppExit();
 
         runStopForeground();
         super.onDestroy();
@@ -194,18 +197,19 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     /** Process action to stop service. */
     private void actionStopService() {
         mWantsToStop = true;
-        killAllTermuxExecutionCommands();
+        stopSessions();
         if (activityClient != null) activityClient.onServiceStopping();
         requestStopService();
     }
 
     /** End interactive sessions while letting detached background commands finish. */
-    private void killAllTermuxExecutionCommands() {
+    private void stopSessions() {
         for (SessionInfo session : sessions.snapshot()) {
-            TermuxSession terminal = sessions.get(session.id);
-            if (terminal != null) terminal.getTerminalSession().finishIfRunning();
+            TerminalSession terminal = sessions.get(session.id);
+            if (terminal != null) terminal.finishIfRunning();
         }
         sessions.clear();
+        for (AppShell task : tasks) task.detach();
         tasks.clear();
     }
 
@@ -271,17 +275,14 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
             return;
         }
         boolean background = intent.getBooleanExtra(TERMUX_SERVICE.EXTRA_BACKGROUND, false);
-        ExecutionCommand command = new ExecutionCommand(TermuxShellManager.getNextShellId(),
+        String directory = intent.getStringExtra(TERMUX_SERVICE.EXTRA_WORKDIR);
+        ExecutionRequest request = new ExecutionRequest(background ? Mode.BACKGROUND : Mode.TERMINAL,
             intent.getData() == null ? null : UriUtils.getUriFilePathWithFragment(intent.getData()),
             IntentUtils.getStringArrayExtraIfSet(intent, TERMUX_SERVICE.EXTRA_ARGUMENTS, null),
-            null, intent.getStringExtra(TERMUX_SERVICE.EXTRA_WORKDIR),
-            background ? Runner.APP_SHELL.getName() : Runner.TERMINAL_SESSION.getName(), false);
+            directory == null && !background ? defaultWorkingDirectory() : directory, Map.of());
 
-        if (background) {
-            createTermuxTask(command);
-        } else {
-            if (startTerminal(command)) startTermuxActivity();
-        }
+        if (background) startBackground(request);
+        else startTerminal(request, null, this::startTermuxActivity);
     }
 
     private boolean hasInitializedPrefix() {
@@ -294,112 +295,91 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         }
     }
 
-    private synchronized void createTermuxTask(ExecutionCommand executionCommand) {
-        executionCommand.setShellCommandShellEnvironment = true;
-
-        if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
-            Logger.logVerboseExtended(LOG_TAG, executionCommand.toString());
-
-        AppShell newTermuxTask = AppShell.execute(this, executionCommand, this,
-            new TermuxShellEnvironment(), null,false);
-        if (newTermuxTask == null) {
-            Logger.logError(LOG_TAG, "Failed to execute new TermuxTask command for:\n" + executionCommand.getCommandIdAndLabelLogString());
-            return;
-        }
-
-        tasks.add(newTermuxTask);
-
+    private void startBackground(ExecutionRequest request) {
+        if (mWantsToStop) return;
+        AppShell task = AppShell.launch(this, request, (shell, exitCode, startupFailure) ->
+            mHandler.post(() -> {
+                if (!tasks.remove(shell)) return;
+                if (startupFailure != null) showLaunchFailure(startupFailure);
+                else Logger.logDebug(LOG_TAG, "Background command exited with status " + exitCode);
+                updateNotification();
+            }));
+        tasks.add(task);
         updateNotification();
-
     }
-
-    /** Callback received when a TermuxTask finishes. */
-    @Override
-    public void onAppShellExited(final AppShell termuxTask) {
-        mHandler.post(() -> {
-            if (termuxTask != null) {
-                ExecutionCommand executionCommand = termuxTask.getExecutionCommand();
-
-                Logger.logVerbose(LOG_TAG, "The onTermuxTaskExited() callback called for \"" + executionCommand.getCommandIdAndLabelLogString() + "\" TermuxTask command");
-
-                tasks.remove(termuxTask);
-            }
-
-            updateNotification();
-        });
-    }
-
-
-
-
 
     public boolean createSession(boolean failsafe, @Nullable String name) {
         TerminalSession active = getActiveTerminal();
         String directory = active == null ? null : active.getCwd();
-        if (directory == null) directory = mProperties.getDefaultWorkingDirectory();
-        if (failsafe && (directory == null || !new java.io.File(directory).isDirectory())) directory = getFilesDir().getPath();
-        ExecutionCommand command = new ExecutionCommand(TermuxShellManager.getNextShellId(),
-            null, null, null, directory, Runner.TERMINAL_SESSION.getName(), failsafe);
-        command.shellName = name;
-        return startTerminal(command);
+        if (directory == null) directory = defaultWorkingDirectory();
+        return startTerminal(new ExecutionRequest(failsafe ? Mode.FAILSAFE : Mode.TERMINAL,
+            null, null, directory, Map.of()), name, null);
     }
 
-    private boolean startTerminal(ExecutionCommand command) {
+    private String defaultWorkingDirectory() {
+        return config.workingDirectory(config.snapshot().get(ConfigKeys.WORKING_DIRECTORY));
+    }
+
+    private boolean startTerminal(ExecutionRequest request, @Nullable String name, @Nullable Runnable onStarted) {
         if (mWantsToStop || sessions.size() >= MAX_SESSIONS) return false;
-        command.setShellCommandShellEnvironment = true;
-        command.terminalTranscriptRows = mProperties.getTerminalTranscriptRows();
-
-        TermuxSession result = TermuxSession.execute(this, command, terminalClient,
-            this, new TermuxShellEnvironment(), null);
-        if (result == null) return false;
-
         TerminalSession previous = getActiveTerminal();
-        TerminalSession terminal = result.getTerminalSession();
-        sessions.create(terminal.mHandle, command.shellName, result);
-        try {
-            // Start independently of view attachment. The visible view supplies its measured size.
-            terminal.updateSize(INITIAL_COLUMNS, INITIAL_ROWS, 8, 16);
-        } catch (RuntimeException exception) {
-            terminal.finishIfRunning();
-            sessions.creationFailed(terminal.mHandle);
-            if (previous != null) sessions.select(previous.mHandle);
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to start terminal session", exception);
-            return false;
-        }
-        sessions.started(terminal.mHandle);
+        TerminalSession terminal = new TerminalSession(config.snapshot().get(ConfigKeys.TRANSCRIPT_ROWS), terminalClient);
+        sessions.create(terminal.mHandle, name, terminal);
+        // Initialize the screen before attaching it. Resolution and process startup run off-main.
+        terminal.initializeEmulatorAsync(INITIAL_COLUMNS, INITIAL_ROWS, 8, 16, () -> prepareTerminal(request), failure -> {
+            if (sessions.get(terminal.mHandle) != terminal) return;
+            if (failure == null) {
+                sessions.started(terminal.mHandle);
+                if (onStarted != null) onStarted.run();
+            } else {
+                boolean wasActive = getActiveTerminal() == terminal;
+                sessions.creationFailed(terminal.mHandle);
+                if (wasActive && previous != null) sessions.select(previous.mHandle);
+                showLaunchFailure(failure);
+            }
+            notifySessionsChanged();
+            updateNotification();
+        });
         notifySessionsChanged();
         updateNotification();
         return true;
     }
 
-    public void onTerminalProcessFinished(@NonNull TerminalSession terminal) {
-        TermuxSession session = sessions.get(terminal.mHandle);
-        if (session != null) session.finish();
+    private TerminalSession.PtyLaunch prepareTerminal(ExecutionRequest request) throws IOException {
+        if (request.mode == Mode.FAILSAFE && !new java.io.File(request.workingDirectory).isDirectory()) {
+            request = new ExecutionRequest(request.mode, request.executable, request.arguments.toArray(new String[0]),
+                getFilesDir().getPath(), request.environment);
+        }
+        TermuxShellEnvironment.Prepared launch = TermuxShellEnvironment.prepare(this, request);
+        return new TerminalSession.PtyLaunch(launch.command.get(0), launch.directory.getPath(),
+            launch.terminalArguments(), launch.terminalEnvironment());
     }
 
-    @Override
-    public void onTermuxSessionExited(TermuxSession session) {
-        if (sessions.exited(session.getTerminalSession().mHandle)) {
+    private void showLaunchFailure(Exception failure) {
+        Logger.logWarn(LOG_TAG, "Could not start command: " + failure.getClass().getSimpleName());
+        Logger.showToast(this, getString(R.string.error_starting_session) + " " + failure.getMessage(), true);
+    }
+
+    public void onTerminalProcessFinished(@NonNull TerminalSession terminal) {
+        if (sessions.exited(terminal.mHandle)) {
             notifySessionsChanged();
             updateNotification();
         }
     }
 
-    public void setShellPid(TerminalSession terminal, int pid) {
-        TermuxSession session = sessions.get(terminal.mHandle);
-        if (session != null) session.getExecutionCommand().mPid = pid;
-    }
-
     @Nullable
     public TerminalSession getTerminal(String id) {
-        TermuxSession session = sessions.get(id);
-        return session == null ? null : session.getTerminalSession();
+        return sessions.get(id);
     }
 
     @Nullable
     public TerminalSession getActiveTerminal() {
-        TermuxSession session = sessions.active();
-        return session == null ? null : session.getTerminalSession();
+        return sessions.active();
+    }
+
+    @Nullable
+    public String getSessionName(String id) {
+        return sessions.name(id);
     }
 
     public List<SessionInfo> getSessions() {
@@ -419,15 +399,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     }
 
     public void renameSession(String id, String name) {
-        TermuxSession session = sessions.get(id);
-        if (session == null) return;
         String normalized = name.trim();
-        if (normalized.isEmpty()) normalized = null;
-        if (sessions.rename(id, normalized)) {
-            session.getExecutionCommand().shellName = normalized;
-            session.getTerminalSession().mSessionName = normalized;
-            notifySessionsChanged();
-        }
+        if (sessions.rename(id, normalized.isEmpty() ? null : normalized)) notifySessionsChanged();
     }
 
     public boolean terminateSession(String id) {
@@ -479,7 +452,23 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     }
 
     public Integer getCursorStyle() {
-        return mProperties.getTerminalCursorStyle();
+        switch (config.snapshot().get(ConfigKeys.CURSOR_STYLE)) {
+            case "underline": return TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE;
+            case "bar": return TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR;
+            default: return TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
+        }
+    }
+
+    private void applyCursorStyle() {
+        String cursorStyle = config.snapshot().get(ConfigKeys.CURSOR_STYLE);
+        if (cursorStyle.equals(appliedCursorStyle)) return;
+        appliedCursorStyle = cursorStyle;
+        for (SessionInfo info : sessions.snapshot()) {
+            TerminalSession session = sessions.get(info.id);
+            if (session != null && session.getEmulator() != null) session.getEmulator().setCursorStyle();
+        }
+        TerminalSession active = sessions.active();
+        if (active != null) terminalClient.onTextChanged(active);
     }
 
     private Notification buildNotification() {

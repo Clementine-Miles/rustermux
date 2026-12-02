@@ -125,6 +125,13 @@ public class UnicodeInputTest extends TerminalTestCase {
 		assertLineIs(0, "\uFFFDY   ");
 	}
 
+	public void testThreeByteOverlongEncodingAtTwoByteBoundary() {
+		withTerminalSized(5, 2);
+		byte[] input = {(byte) 0xe0, (byte) 0x9f, (byte) 0xbf, 'X'};
+		mTerminal.append(input, input.length);
+		assertLinesAre("\uFFFDX   ", "     ");
+	}
+
 	public void testWideCharacterWithoutWrapping() throws Exception {
 		// With wraparound disabled. The behaviour when a wide character is output with cursor in
 		// the last column when autowrap is disabled is not obvious, but we expect the wide

@@ -7,14 +7,8 @@ import android.os.Environment;
 import androidx.annotation.NonNull;
 
 import com.termux.shared.file.FileUtils;
-import com.termux.shared.logger.Logger;
-import com.termux.shared.markdown.MarkdownUtils;
-import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.errors.Error;
 import com.termux.shared.file.FileUtilsErrno;
-import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
-import com.termux.shared.shell.command.runner.app.AppShell;
-import com.termux.shared.android.AndroidUtils;
 import com.termux.shared.termux.TermuxConstants;
 
 import java.io.File;
@@ -24,7 +18,6 @@ import java.util.regex.Pattern;
 
 public class TermuxFileUtils {
 
-    private static final String LOG_TAG = "TermuxFileUtils";
 
     /**
      * Replace "$PREFIX/" or "~/" prefix with termux absolute paths.
@@ -323,72 +316,6 @@ public class TermuxFileUtils {
             null, createDirectoryIfMissing,
             FileUtils.APP_WORKING_DIRECTORY_PERMISSIONS, setMissingPermissions, true,
             false, false);
-    }
-
-    /**
-     * Get a markdown {@link String} for stat output for various Termux app files paths.
-     *
-     * @param context The context for operations.
-     * @return Returns the markdown {@link String}.
-     */
-    public static String getTermuxFilesStatMarkdownString(@NonNull final Context context) {
-        // Also ensures that termux files directory is created if it does not already exist
-        String filesDir = context.getFilesDir().getAbsolutePath();
-
-        // Build script
-        StringBuilder statScript = new StringBuilder();
-        statScript
-            .append("echo 'ls info:'\n")
-            .append("/system/bin/ls -lhdZ")
-            .append(" '/data/data'")
-            .append(" '/data/user/0'")
-            .append(" '" + TermuxConstants.TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH + "'")
-            .append(" '/data/user/0/" + TermuxConstants.TERMUX_PACKAGE_NAME + "'")
-            .append(" '" + TermuxConstants.TERMUX_FILES_DIR_PATH + "'")
-            .append(" '" + filesDir + "'")
-            .append(" '/data/user/0/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files'")
-            .append(" '/data/user/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files'")
-            .append(" '" + TermuxConstants.TERMUX_STAGING_PREFIX_DIR_PATH + "'")
-            .append(" '" + TermuxConstants.TERMUX_PREFIX_DIR_PATH + "'")
-            .append(" '" + TermuxConstants.TERMUX_HOME_DIR_PATH + "'")
-            .append(" '" + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/login'")
-            .append(" 2>&1")
-            .append("\necho; echo 'mount info:'\n")
-            .append("/system/bin/grep -E '( /data )|( /data/data )|( /data/user/[0-9]+ )' /proc/self/mountinfo 2>&1 | /system/bin/grep -v '/data_mirror' 2>&1");
-
-        // Run script
-        ExecutionCommand executionCommand = new ExecutionCommand(-1, "/system/bin/sh", null,
-            statScript.toString() + "\n", "/", ExecutionCommand.Runner.APP_SHELL.getName(), true);
-        executionCommand.commandLabel = TermuxConstants.TERMUX_APP_NAME + " Files Stat Command";
-        executionCommand.backgroundCustomLogLevel = Logger.LOG_LEVEL_OFF;
-        AppShell appShell = AppShell.execute(context, executionCommand, null, new TermuxShellEnvironment(), null, true);
-        if (appShell == null || !executionCommand.isSuccessful()) {
-            Logger.logErrorExtended(LOG_TAG, executionCommand.toString());
-            return null;
-        }
-
-        // Build script output
-        StringBuilder statOutput = new StringBuilder();
-        statOutput.append("$ ").append(statScript.toString());
-        statOutput.append("\n\n").append(executionCommand.resultData.stdout.toString());
-
-        boolean stderrSet = !executionCommand.resultData.stderr.toString().isEmpty();
-        if (executionCommand.resultData.exitCode != 0 || stderrSet) {
-            Logger.logErrorExtended(LOG_TAG, executionCommand.toString());
-            if (stderrSet)
-                statOutput.append("\n").append(executionCommand.resultData.stderr.toString());
-            statOutput.append("\n").append("exit code: ").append(executionCommand.resultData.exitCode.toString());
-        }
-
-        // Build markdown output
-        StringBuilder markdownString = new StringBuilder();
-        markdownString.append("## ").append(TermuxConstants.TERMUX_APP_NAME).append(" Files Info\n\n");
-        AndroidUtils.appendPropertyToMarkdown(markdownString,"TERMUX_REQUIRED_FILES_DIR_PATH ($PREFIX)", TermuxConstants.TERMUX_FILES_DIR_PATH);
-        AndroidUtils.appendPropertyToMarkdown(markdownString,"ANDROID_ASSIGNED_FILES_DIR_PATH", filesDir);
-        markdownString.append("\n\n").append(MarkdownUtils.getMarkdownCodeForString(statOutput.toString(), true));
-        markdownString.append("\n##\n");
-
-        return markdownString.toString();
     }
 
 }
