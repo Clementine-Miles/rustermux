@@ -1,27 +1,40 @@
-buildscript {
-    repositories {
-        mavenCentral()
-        google()
-    }
-    dependencies {
-        classpath "com.android.tools.build:gradle:8.13.2"
-    }
+plugins {
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.library) apply false
 }
 
-ext.androidNativeAbi = [name: "arm64-v8a", target: "aarch64-linux-android", bootstrapArch: "aarch64"]
-
-allprojects {
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
+def configuredNumber = { String name -> providers.gradleProperty(name).get().toInteger() }
+def compileSdkLevel = configuredNumber('compileSdkVersion')
+def minSdkLevel = configuredNumber('minSdkVersion')
+def targetSdkLevel = configuredNumber('targetSdkVersion')
+def javaLevel = JavaVersion.toVersion(configuredNumber('javaLanguageVersion'))
+def toolchainJdk = JavaLanguageVersion.of(configuredNumber('javaHostVersion'))
+def buildTools = providers.gradleProperty('buildToolsVersion').get()
+def ndkRevision = providers.gradleProperty('ndkVersion').get()
+ext.androidNativeAbi = [name: providers.gradleProperty('androidAbi').get(), bootstrapArch: 'aarch64'].asImmutable()
+def abi = androidNativeAbi.name
 
 subprojects { module ->
-    ["com.android.application", "com.android.library"].each { pluginId ->
+    ['com.android.application', 'com.android.library'].each { pluginId ->
         module.pluginManager.withPlugin(pluginId) {
-            def components = module.extensions.getByName("androidComponents")
-            components.beforeVariants(components.selector().withBuildType("debug")) { variant ->
+            def android = module.extensions.getByName('android')
+            android.compileSdk = compileSdkLevel
+            android.buildToolsVersion = buildTools
+            android.ndkVersion = ndkRevision
+            android.defaultConfig.minSdk = minSdkLevel
+            android.defaultConfig.targetSdk = targetSdkLevel
+            android.defaultConfig.ndk.abiFilters.add(abi)
+            android.compileOptions.sourceCompatibility = javaLevel
+            android.compileOptions.targetCompatibility = javaLevel
+
+            def toolchains = module.extensions.getByType(JavaToolchainService)
+            def compiler = toolchains.compilerFor { languageVersion = toolchainJdk }
+            def testRuntime = toolchains.launcherFor { languageVersion = toolchainJdk }
+            module.tasks.withType(JavaCompile).configureEach { javaCompiler.set(compiler) }
+            module.tasks.withType(Test).configureEach { javaLauncher.set(testRuntime) }
+
+            def components = module.extensions.getByName('androidComponents')
+            components.beforeVariants(components.selector().withBuildType('debug')) { variant ->
                 variant.enable = false
             }
         }

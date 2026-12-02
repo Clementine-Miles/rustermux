@@ -11,20 +11,30 @@ import subprocess
 from zipfile import BadZipFile, ZipFile
 
 
-ABI = "arm64-v8a"
+ROOT = Path(__file__).resolve().parents[1]
+BUILD_PROPERTIES = dict(line.split("=", 1) for line in (ROOT / "gradle.properties").read_text().splitlines()
+                        if line and not line.startswith("#"))
+ABI = BUILD_PROPERTIES["androidAbi"]
 PACKAGE = "com.termux"
-MIN_SDK = 34
-TARGET_SDK = 28
+MIN_SDK = int(BUILD_PROPERTIES["minSdkVersion"])
+TARGET_SDK = int(BUILD_PROPERTIES["targetSdkVersion"])
 PUBLIC_TEST_CERTIFICATE = "b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1"
 APK_SIGNING_MAGIC = b"APK Sig Block 42"
-BOOTSTRAP_PIN = Path(__file__).resolve().parents[1] / "app/bootstrap.sha256"
+BOOTSTRAP_PIN = ROOT / "app/bootstrap.sha256"
 EM_AARCH64 = 183
+ET_DYN = 3
 PT_LOAD = 1
+PT_INTERP = 3
+PT_NOTE = 4
+PT_GNU_STACK = 0x6474E551
+PT_GNU_RELRO = 0x6474E552
+PF_X = 1
 MIN_LOAD_ALIGNMENT = 16384
+API_EXECUTABLE = "libtermux-api-client.so"
 EXPECTED_LIBRARIES = {
     "liblocal-socket.so",
     "libtermux.so",
-    "libtermux-api-client.so",
+    API_EXECUTABLE,
     "libtermux-bootstrap.so",
 }
 API_WRAPPERS = {
@@ -71,7 +81,20 @@ def verify_aarch64(name, binary):
 
 
 
-def verify_elf(name, binary):
+def android_sdk_notes(notes):
+    offset = 0
+    while offset < len(notes):
+        namesz, descsz, kind = struct.unpack_from("<III", notes, offset)
+        name_offset = offset + 12
+        desc_offset = name_offset + ((namesz + 3) & ~3)
+        offset = desc_offset + ((descsz + 3) & ~3)
+        if offset > len(notes):
+            raise ValueError("Invalid ELF note bounds")
+        if kind == 1 and notes[name_offset:name_offset + namesz] == b"Android\0" and descsz >= 4:
+            yield struct.unpack_from("<I", notes, desc_offset)[0]
+
+
+def verify_elf(name, binary, *, native_api=None, executable=False):
     verify_aarch64(name, binary)
     table_offset = struct.unpack_from("<Q", binary, 32)[0]
     entry_size, entry_count = struct.unpack_from("<HH", binary, 54)
@@ -79,8 +102,12 @@ def verify_elf(name, binary):
         raise ValueError(f"{name} has an invalid ELF program header table")
 
     load_count = 0
+    interpreters = []
+    sdk_notes = []
+    stack_flags = []
+    relro = False
     for offset in range(table_offset, table_offset + entry_size * entry_count, entry_size):
-        segment_type, _, file_offset, virtual_address, _, _, _, alignment = (
+        segment_type, flags, file_offset, virtual_address, _, file_size, _, alignment = (
             struct.unpack_from("<II6Q", binary, offset)
         )
         if segment_type == PT_LOAD:
@@ -89,8 +116,31 @@ def verify_elf(name, binary):
                 virtual_address - file_offset
             ) % MIN_LOAD_ALIGNMENT:
                 raise ValueError(f"{name} has a load segment incompatible with 16 KiB pages")
+        elif native_api is not None:
+            if segment_type in (PT_INTERP, PT_NOTE) and file_offset + file_size > len(binary):
+                raise ValueError(f"{name} has an ELF segment outside the file")
+            if segment_type == PT_INTERP:
+                interpreters.append(binary[file_offset:file_offset + file_size])
+            elif segment_type == PT_NOTE:
+                sdk_notes.extend(android_sdk_notes(binary[file_offset:file_offset + file_size]))
+            elif segment_type == PT_GNU_STACK:
+                stack_flags.append(flags)
+            elif segment_type == PT_GNU_RELRO:
+                relro = True
     if load_count == 0:
         raise ValueError(f"{name} has no ELF load segments")
+    if native_api is not None:
+        if sdk_notes != [native_api]:
+            raise ValueError(f"{name} must declare Android native API {native_api}, found {sdk_notes}")
+        if struct.unpack_from("<H", binary, 16)[0] != ET_DYN:
+            raise ValueError(f"{name} must be a shared object or a PIE executable")
+        if not stack_flags or any(flags & PF_X for flags in stack_flags) or not relro:
+            raise ValueError(f"{name} requires a non-executable stack and RELRO")
+        expected_interpreters = [b"/system/bin/linker64\0"] if executable else []
+        if interpreters != expected_interpreters:
+            raise ValueError(f"{name} has an unexpected Android ELF interpreter")
+        if executable and not struct.unpack_from("<Q", binary, 24)[0]:
+            raise ValueError(f"{name} has no executable entry point")
 
 
 def verify_manifest(apk_path, build_tools):
@@ -177,6 +227,7 @@ def verify_signature(apk, apk_path, build_tools):
 
 
 def verify_apk(apk_path, bootstrap_path, build_tools):
+    subprocess.run([build_tools / "zipalign", "-c", "-P", "16", "4", apk_path], check=True)
     verify_manifest(apk_path, build_tools)
     bootstrap = bootstrap_path.read_bytes()
     if sha256(bootstrap).hexdigest() != BOOTSTRAP_PIN.read_text().strip():
@@ -208,7 +259,7 @@ def verify_apk(apk_path, bootstrap_path, build_tools):
             library = parts[2]
             libraries.add(library)
             binary = apk.read(entry)
-            verify_elf(entry.filename, binary)
+            verify_elf(entry.filename, binary, native_api=MIN_SDK, executable=library == API_EXECUTABLE)
             if library == "libtermux-bootstrap.so" and binary.count(bootstrap) != 1:
                 raise ValueError("The bootstrap library must contain one copy of the AArch64 archive")
 
@@ -230,7 +281,8 @@ def main():
     )
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     parser.add_argument(
-        "--build-tools", type=Path, default=Path(sdk) / "build-tools/35.0.0" if sdk else None
+        "--build-tools", type=Path,
+        default=Path(sdk) / "build-tools" / BUILD_PROPERTIES["buildToolsVersion"] if sdk else None,
     )
     args = parser.parse_args()
     if args.build_tools is None:

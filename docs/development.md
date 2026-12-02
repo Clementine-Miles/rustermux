@@ -2,20 +2,38 @@
 
 ## Release build and verification
 
-Use JDK 17, Android SDK Platform 36, Build Tools 35.0.0, Platform Tools, and NDK 29.0.14206865. Set `JAVA_HOME` and `ANDROID_HOME`. The Gradle wrapper verifies Gradle 9.2.1, and the project uses Android Gradle Plugin 8.13.2. The GitHub Actions workflow installs the pinned command-line tools and SDK packages explicitly.
+Use a stable JDK 25, Android SDK Platform 36, Build Tools 35.0.0, and NDK 29.0.14206865. Set `JAVA_HOME` and `ANDROID_HOME`. The Release workflow uses Eclipse Temurin 25 and the same SDK versions as Gradle. [Build configuration](../gradle.properties) · [Dependency and plugin versions](../gradle/libs.versions.toml)
+
+| Layer | Production setting |
+| --- | --- |
+| Gradle wrapper and host JVM | Gradle 9.2.1 with JDK 25 LTS |
+| Android build and dexing | AGP 8.13.2, bundled D8/R8 8.13.19 |
+| Java compiler and host tests | JDK 25, including Robolectric 4.18.1 |
+| Java source and generated class files | Java 17, class-file major 61 |
+| Android app and native target | Compile SDK 36, minimum SDK 34, target SDK 28, ARM64-only native API 34 |
+
+Gradle's pinned distribution checksum is in the wrapper properties. CI also verifies the wrapper JAR. `ndk-build` drives all four native artifacts using the selected NDK Clang toolchain and shared flags. A Gradle task stages the API client PIE under the APK name `libtermux-api-client.so` so the package manager installs it with the native libraries. The client remains an executable with the Android dynamic linker. The other three artifacts are JNI shared libraries. The versioned upstream bootstrap is checksum-verified before embedding.
 
 From the checkout root, run these commands.
 
 ```bash
 ./gradlew clean :app:assembleRelease testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest
 apk=app/build/outputs/apk/release/app-release-unsigned.apk
-"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
 python3 tools/verify_apk.py "$apk"
+python3 tools/test_api_transport.py   # Linux host, with a C compiler and Python 3
 ```
 
-The verifier checks package identity, SDK levels, the ABI, the application debug flag, the embedded AArch64 bootstrap, 16 KiB ELF load alignment, and the packaged commands and component boundaries. It verifies the signature when the APK is signed. The instrumented library test is a separate artifact signed by the local Android test tooling. Use `./gradlew :termux-shared:connectedReleaseAndroidTest` with a booted ARM64 Android 14+ device.
+The verifier checks package identity, SDK levels, the ABI, the application debug flag, the embedded AArch64 bootstrap, ELF hardening, 16 KiB ELF and ZIP alignment, and the packaged commands and component boundaries. It verifies the signature when the APK is signed. The Linux transport tests run the real client source with a host Activity Manager fixture. The instrumentation APK is a separate artifact signed by the local Android test tooling. Building it does not execute its tests. A later device pass can use `./gradlew :termux-shared:connectedReleaseAndroidTest` with a booted ARM64 Android 14+ device.
+
+### Java 28 migration
+
+Gradle 9.2.1 documents JDK 25 host and toolchain support. AGP 8.13.2 requires JDK 17 or later. Each module compiles Java 17 source and emits Java 17 class files, even when `javac` runs on a newer host. Android library availability comes from the Android SDK and Lint checks the API 34 runtime floor. [Gradle compatibility](https://docs.gradle.org/9.2.1/userguide/compatibility.html) · [AGP release notes](https://developer.android.com/build/releases/agp-8-13-0-release-notes) · [JDK configuration for Android](https://developer.android.com/build/jdks)
+
+Isolated host probes accepted Java 21 and 25 class files in D8 and R8. The baseline Robolectric 4.14.1 tests failed on JDK 25 because its ASM 9.7.1 could not read JDK 25 classes. Robolectric 4.18.1 uses ASM 9.11.1 and passes the JDK 25 suite. Temurin 28 EA build 26 generated class-file major 72, which D8 and R8 8.13.19 rejected. A future upgrade requires a released JDK, Gradle host and toolchain support, compatible D8/R8 and host test tooling, and a complete Release run at the proposed source and class target. Probe EA builds outside the production toolchain. JNI remains the native boundary. [OpenJDK builds](https://github.com/openjdk/jdk/tags) · [Robolectric's pinned ASM](https://github.com/robolectric/robolectric/blob/robolectric-4.18.1/gradle/libs.versions.toml)
 
 The app's minimum SDK and native API are 34, its compile SDK is 36, and its target SDK is 28. The target preserves the existing userland's ability to execute files from the app's writable private prefix. The upstream `apt-android-7` name identifies the userland archive that the build verifies and embeds.
+
+Android 10 introduced the writable-app-directory executable restriction for applications targeting API 29 or later. Rustermux currently distributes through sideloaded APKs because its target is below the Google Play submission requirement. Future Android versions can also tighten sideloading requirements. Raising the target requires a separately validated userland execution architecture. [Android 10 execution change](https://developer.android.com/about/versions/10/behavior-changes-10#execute-permission) · [Google Play target requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
 
 ## Signing and installation
 

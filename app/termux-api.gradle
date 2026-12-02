@@ -1,15 +1,22 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
 import javax.inject.Inject
 
 import org.gradle.process.ExecOperations
 
 /**
- * Builds the Termux API client as a native executable. The lib*.so name lets
- * Android install it into the APK's native library directory for execution.
+ * ndk-build emits an executable. Stage it as a generated native library so
+ * Android extracts it into the application's executable native directory.
  */
 abstract class BuildTermuxApiClient extends DefaultTask {
     @InputFile
     @PathSensitive(PathSensitivity.RELATIVE)
-    abstract RegularFileProperty getSourceFile()
+    abstract RegularFileProperty getBuildScript()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getBuildInputs()
 
     @Internal
     abstract DirectoryProperty getNdkDirectory()
@@ -23,9 +30,6 @@ abstract class BuildTermuxApiClient extends DefaultTask {
     @Input
     abstract Property<String> getAbi()
 
-    @Input
-    abstract Property<String> getTargetTriple()
-
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
 
@@ -34,24 +38,21 @@ abstract class BuildTermuxApiClient extends DefaultTask {
 
     @TaskAction
     void buildClient() {
-        File llvm = ndkDirectory.get().dir("toolchains/llvm/prebuilt").asFile
-        File clang = llvm.listFiles()
-            ?.findAll { it.isDirectory() }
-            ?.collectMany { [new File(it, "bin/clang"), new File(it, "bin/clang.exe")] }
-            ?.find { it.isFile() }
-        if (clang == null) {
-            throw new GradleException("Android NDK compiler was not found under " + llvm)
-        }
-
-        File output = outputDirectory.get().file("${abi.get()}/libtermux-api-client.so").asFile
-        output.parentFile.mkdirs()
+        boolean windows = System.getProperty("os.name").startsWith("Windows")
+        File ndkBuild = ndkDirectory.get().file(windows ? "ndk-build.cmd" : "ndk-build").asFile
+        List<String> command = windows ? ["cmd", "/c", ndkBuild.absolutePath] : [ndkBuild.absolutePath]
+        File objects = new File(temporaryDir, "obj")
+        File binaries = new File(temporaryDir, "bin")
         execOperations.exec {
-            commandLine clang.absolutePath, "--target=${targetTriple.get()}${minimumSdk.get()}",
-                "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", "-fPIE", "-pie", "-pthread",
-                "-Wl,-z,max-page-size=16384", "-Wl,-z,relro,-z,now", "-Wl,--build-id=sha1",
-                "-o", output.absolutePath, sourceFile.get().asFile.absolutePath
+            commandLine(command + ["-B", "NDK_PROJECT_PATH=null", "NDK_DEBUG=0",
+                "APP_BUILD_SCRIPT=${buildScript.get().asFile.absolutePath}",
+                "APP_ABI=${abi.get()}", "APP_PLATFORM=android-${minimumSdk.get()}",
+                "NDK_OUT=${objects.absolutePath}", "NDK_LIBS_OUT=${binaries.absolutePath}"])
         }
+        File executable = new File(binaries, "${abi.get()}/termux-api-client")
+        File output = outputDirectory.get().file("${abi.get()}/libtermux-api-client.so").asFile
+        Files.createDirectories(output.parentFile.toPath())
+        Files.copy(executable.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
@@ -60,13 +61,14 @@ androidComponents {
     def nativeAbi = rootProject.androidNativeAbi
     onVariants(selector().all()) { variant ->
         def client = tasks.register("build${variant.name.capitalize()}TermuxApiClient", BuildTermuxApiClient) {
-            sourceFile.set(layout.projectDirectory.file("src/main/cpp/termux-api/termux-api.c"))
+            buildScript.set(layout.projectDirectory.file("src/main/cpp/termux-api/Android.mk"))
+            buildInputs.from(layout.projectDirectory.file("src/main/cpp/termux-api/termux-api.c"),
+                rootProject.layout.projectDirectory.file("gradle/native-common.mk"))
             ndkDirectory.set(ndk)
             ndkRevision.set(android.ndkVersion)
             minimumSdk.set(variant.minSdk.apiLevel)
             abi.set(nativeAbi.name)
-            targetTriple.set(nativeAbi.target)
-            outputDirectory.set(layout.buildDirectory.dir("generated/termux-api/${nativeAbi.name}/${variant.name}/jniLibs"))
+            outputDirectory.set(layout.buildDirectory.dir("generated/termux-api/${variant.name}/jniLibs"))
         }
         variant.sources.jniLibs.addGeneratedSourceDirectory(client) { it.outputDirectory }
     }

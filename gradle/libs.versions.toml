@@ -1,0 +1,17 @@
+[versions]
+agp = "8.13.2"
+
+[libraries]
+androidx-annotation = "androidx.annotation:annotation:1.9.0"
+androidx-appcompat = "androidx.appcompat:appcompat:1.6.1"
+androidx-core = "androidx.core:core:1.13.1"
+kotlin-bom = "org.jetbrains.kotlin:kotlin-bom:1.8.22"
+tomlj = "org.tomlj:tomlj:1.1.1"
+junit4 = "junit:junit:4.13.2"
+robolectric = "org.robolectric:robolectric:4.18.1"
+androidx-test-junit = "androidx.test.ext:junit:1.1.5"
+androidx-test-runner = "androidx.test:runner:1.5.2"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }

@@ -1,34 +1,15 @@
-apply plugin: 'com.android.library'
+plugins {
+    alias(libs.plugins.android.library)
+}
 
 android {
     namespace = "com.termux.shared"
 
-    compileSdkVersion project.properties.compileSdkVersion.toInteger()
-    ndkVersion = project.properties.ndkVersion
-
-    dependencies {
-        implementation "androidx.appcompat:appcompat:1.6.1"
-        implementation "androidx.annotation:annotation:1.9.0"
-        implementation "androidx.core:core:1.13.1"
-
-        implementation project(":terminal-view")
-    }
-
     defaultConfig {
-        minSdkVersion project.properties.minSdkVersion.toInteger()
-        targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters rootProject.androidNativeAbi.name
-        }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    testBuildType "release"
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
-    }
+    testBuildType = "release"
 
     externalNativeBuild {
         ndkBuild {
@@ -38,11 +19,16 @@ android {
 }
 
 dependencies {
+    implementation libs.androidx.annotation
+    implementation libs.androidx.appcompat
+    implementation libs.androidx.core
+    implementation project(":terminal-view")
+
     // AndroidX still pulls the legacy stdlib-jdk7/8 modules. Align them with
     // the stdlib that now contains their classes.
-    implementation platform("org.jetbrains.kotlin:kotlin-bom:1.8.22")
-    implementation "org.tomlj:tomlj:1.1.1"
-    testImplementation "junit:junit:4.13.2"
-    androidTestImplementation "androidx.test.ext:junit:1.1.5"
-    androidTestImplementation "androidx.test:runner:1.5.2"
+    implementation platform(libs.kotlin.bom)
+    implementation libs.tomlj
+    testImplementation libs.junit4
+    androidTestImplementation libs.androidx.test.junit
+    androidTestImplementation libs.androidx.test.runner
 }

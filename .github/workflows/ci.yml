@@ -16,10 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: gradle/actions/wrapper-validation@v6
+      - name: Read build versions
+        id: versions
+        shell: bash
+        run: sed -nE '/^(javaHostVersion|compileSdkVersion|buildToolsVersion|ndkVersion)=/p' gradle.properties >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ steps.versions.outputs.javaHostVersion }}
       - uses: gradle/actions/setup-gradle@v6
       - name: Install pinned Android SDK tools and packages
         shell: bash
@@ -36,7 +40,9 @@ jobs:
           sdkmanager="$sdk/cmdline-tools/19.0/bin/sdkmanager"
           (set +o pipefail; yes 2>/dev/null | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null)
           "$sdkmanager" --sdk_root="$sdk" --install \
-            'platforms;android-36' 'build-tools;35.0.0' 'platform-tools' 'ndk;29.0.14206865'
+            'platforms;android-${{ steps.versions.outputs.compileSdkVersion }}' \
+            'build-tools;${{ steps.versions.outputs.buildToolsVersion }}' \
+            'ndk;${{ steps.versions.outputs.ndkVersion }}'
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
       - name: Build, test, and lint Release
         shell: bash
@@ -64,6 +70,8 @@ jobs:
           print(f"::error title=Release validation failed::{message}")
           PYTHON
           exit "$result"
+      - name: Test native API transport on Linux
+        run: python3 tools/test_api_transport.py
       - name: Verify the ARM64 Release APK
         id: verify
         shell: bash
@@ -75,9 +83,7 @@ jobs:
             exit 1
           fi
           apk="${apks[0]}"
-          build_tools="$ANDROID_HOME/build-tools/35.0.0"
-          "$build_tools/zipalign" -c -P 16 4 "$apk"
-          python3 tools/verify_apk.py "$apk" --build-tools "$build_tools"
+          python3 tools/verify_apk.py "$apk"
           printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         with:

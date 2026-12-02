@@ -2,7 +2,6 @@ package com.termux.terminal;
 
 import android.graphics.Bitmap;
 import android.graphics.Rect;
-import android.os.SystemClock;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -10,6 +9,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A circular buffer of {@link TerminalRow}:s which keeps notes about what is visible on a logical screen and the scroll
@@ -46,8 +46,8 @@ public final class TerminalBuffer {
     /** The map for bitmap number to the {@link TerminalBitmap} loaded in the terminal. */
     private final HashMap<Integer, TerminalBitmap> mTerminalBitmaps;
 
-    /** The time since last garbage collection for all the {@link TerminalBitmap} that are loaded in the terminal. */
-    private long mTerminalBitmapsLastGC;
+    /** Monotonic timestamp of the last garbage collection for the terminal's bitmaps. */
+    private long mTerminalBitmapsLastGcNanos;
 
     // TextStyle encodes the bitmap ID in sixteen bits.
     private static final int BITMAP_ID_MASK = 0xffff;
@@ -77,7 +77,7 @@ public final class TerminalBuffer {
 
         blockSet(0, 0, columns, screenRows, ' ', TextStyle.NORMAL);
         mTerminalBitmaps = new HashMap<>();
-        mTerminalBitmapsLastGC = SystemClock.uptimeMillis();
+        mTerminalBitmapsLastGcNanos = System.nanoTime();
     }
 
 
@@ -618,10 +618,10 @@ public final class TerminalBuffer {
         return -1;
     }
 
-    public synchronized void doTerminalBitmapsGC(int timeDelta) {
+    public synchronized void doTerminalBitmapsGC(int intervalMillis) {
         if (mTerminalBitmaps.isEmpty()) return;
-        long now = SystemClock.uptimeMillis();
-        if (mTerminalBitmapsLastGC + timeDelta > now) return;
+        long now = System.nanoTime();
+        if (now - mTerminalBitmapsLastGcNanos < TimeUnit.MILLISECONDS.toNanos(intervalMillis)) return;
 
         Set<Integer> visibleIds = new HashSet<>();
         for (int row = -mActiveTranscriptRows; row < mScreenRows; row++) {
@@ -642,6 +642,6 @@ public final class TerminalBuffer {
             }
         }
 
-        mTerminalBitmapsLastGC = now;
+        mTerminalBitmapsLastGcNanos = now;
     }
 }

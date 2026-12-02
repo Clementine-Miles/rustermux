@@ -2,10 +2,10 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 plugins {
-    id "com.android.application"
+    alias(libs.plugins.android.application)
 }
 
-def bootstrapDirectory = layout.buildDirectory.dir("generated/bootstrap").get().asFile
+def bootstrapDirectory = layout.buildDirectory.dir("generated/bootstrap")
 def appPackageName = "com.termux"
 def releaseSigningVariables = [
     "RUSTERMUX_KEYSTORE",
@@ -23,38 +23,19 @@ if (suppliedSigningVariables && suppliedSigningVariables.size() != releaseSignin
 }
 
 android {
-    namespace appPackageName
-
-    compileSdkVersion project.properties.compileSdkVersion.toInteger()
-    ndkVersion = project.properties.ndkVersion
-
-    dependencies {
-        implementation "androidx.annotation:annotation:1.9.0"
-        implementation "androidx.appcompat:appcompat:1.6.1"
-        implementation "androidx.core:core:1.13.1"
-
-        implementation project(":terminal-view")
-        implementation project(":termux-shared")
-    }
+    namespace = appPackageName
 
     defaultConfig {
-        applicationId appPackageName
-        minSdkVersion project.properties.minSdkVersion.toInteger()
-        targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 118
-        versionName "0.118.0"
+        applicationId = appPackageName
+        versionCode = 118
+        versionName = "0.118.0"
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = appPackageName
 
         externalNativeBuild {
             ndkBuild {
-                arguments "TERMUX_BOOTSTRAP_DIR=${bootstrapDirectory.absolutePath}"
-                cFlags "-std=c11", "-Wall", "-Wextra", "-Werror", "-Os"
+                arguments "TERMUX_BOOTSTRAP_DIR=${bootstrapDirectory.get().asFile.absolutePath}"
             }
-        }
-
-        ndk {
-            abiFilters rootProject.androidNativeAbi.name
         }
     }
 
@@ -71,18 +52,13 @@ android {
 
     buildTypes {
         release {
-            debuggable false
-            jniDebuggable false
-            minifyEnabled true
-            shrinkResources false // Reproducible builds
+            debuggable = false
+            jniDebuggable = false
+            minifyEnabled = true
+            shrinkResources = false // Reproducible builds
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            if (suppliedSigningVariables) signingConfig signingConfigs.release
+            if (suppliedSigningVariables) signingConfig = signingConfigs.release
         }
-    }
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
     }
 
     externalNativeBuild {
@@ -101,79 +77,98 @@ android {
         }
     }
 
-    packagingOptions {
+    packaging {
         jniLibs {
-            useLegacyPackaging true
+            useLegacyPackaging = true
         }
     }
-
 }
 
 dependencies {
-    testImplementation "junit:junit:4.13.2"
-    testImplementation "org.robolectric:robolectric:4.14.1"
+    implementation libs.androidx.annotation
+    implementation libs.androidx.appcompat
+    implementation libs.androidx.core
+    implementation project(":terminal-view")
+    implementation project(":termux-shared")
+
+    testImplementation libs.junit4
+    testImplementation libs.robolectric
 }
 
-def bootstrapArch = rootProject.androidNativeAbi.bootstrapArch
-def bootstrapArchive = new File(bootstrapDirectory, "bootstrap-${bootstrapArch}.zip")
-def bootstrapAssemblyInclude = new File(bootstrapDirectory, "termux-bootstrap-archive.inc")
-def bootstrapChecksum = providers.fileContents(layout.projectDirectory.file("bootstrap.sha256")).asText.get().trim()
-def bootstrapRelease = "2026.02.12-r1%2Bapt.android-7"
+abstract class PrepareBootstrap extends DefaultTask {
+    @Input
+    abstract Property<String> getReleaseId()
 
-def sha256(File file) {
-    def digest = java.security.MessageDigest.getInstance("SHA-256")
-    file.withInputStream { input ->
-        def buffer = new byte[8192]
-        int count
-        while ((count = input.read(buffer)) != -1) {
-            digest.update(buffer, 0, count)
+    @Input
+    abstract Property<String> getChecksum()
+
+    @OutputFile
+    abstract RegularFileProperty getArchive()
+
+    @OutputFile
+    abstract RegularFileProperty getAssemblyInclude()
+
+    private static String sha256(File file) {
+        def digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.withInputStream { input ->
+            def buffer = new byte[8192]
+            int count
+            while ((count = input.read(buffer)) != -1) {
+                digest.update(buffer, 0, count)
+            }
         }
+        digest.digest().encodeHex().toString()
     }
-    return digest.digest().encodeHex().toString()
-}
 
-def downloadBootstrap = tasks.register("downloadBootstrap") {
-    doLast {
-        bootstrapDirectory.mkdirs()
-        if (!bootstrapArchive.isFile() || sha256(bootstrapArchive) != bootstrapChecksum) {
-            def source = new URL("https://github.com/termux/termux-packages/releases/download/bootstrap-${bootstrapRelease}/${bootstrapArchive.name}")
+    @TaskAction
+    void prepare() {
+        File archiveFile = archive.get().asFile
+        def directory = archiveFile.parentFile.toPath()
+        Files.createDirectories(directory)
+        String expected = checksum.get()
+        if (!archiveFile.isFile() || sha256(archiveFile) != expected) {
+            def source = URI.create("https://github.com/termux/termux-packages/releases/download/bootstrap-${releaseId.get()}/${archiveFile.name}")
             logger.lifecycle("Downloading ${source}")
-            def temporary = Files.createTempFile(bootstrapDirectory.toPath(), "download-", ".zip")
+            def temporary = Files.createTempFile(directory, "download-", ".zip")
             try {
-                def connection = source.openConnection()
+                def connection = source.toURL().openConnection()
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 60_000
                 connection.inputStream.withCloseable { input ->
                     Files.copy(input, temporary, StandardCopyOption.REPLACE_EXISTING)
                 }
-                def actualChecksum = sha256(temporary.toFile())
-                if (actualChecksum != bootstrapChecksum) {
-                    throw new GradleException("Wrong checksum for ${source}: expected ${bootstrapChecksum}, got ${actualChecksum}")
+                def actual = sha256(temporary.toFile())
+                if (actual != expected) {
+                    throw new GradleException("Wrong checksum for ${source}: expected ${expected}, got ${actual}")
                 }
-                Files.move(temporary, bootstrapArchive.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(temporary, archiveFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } finally {
                 Files.deleteIfExists(temporary)
             }
         }
 
-        // The assembler doesn't report .incbin files as dependencies. Include a
-        // digest-bearing preprocessor file so archive changes rebuild the ELF.
-        def definition = "#define TERMUX_BOOTSTRAP_ARCHIVE \"${bootstrapArchive.name}\" /* ${bootstrapChecksum} */\n"
-        if (!bootstrapAssemblyInclude.exists() || bootstrapAssemblyInclude.text != definition) {
-            bootstrapAssemblyInclude.text = definition
-        }
+        // The assembler's dependency file does not list .incbin files.
+        assemblyInclude.get().asFile.text = "#define TERMUX_BOOTSTRAP_ARCHIVE \"${archiveFile.name}\" /* ${expected} */\n"
     }
+}
+
+def archiveName = "bootstrap-${rootProject.androidNativeAbi.bootstrapArch}.zip"
+def downloadBootstrap = tasks.register("downloadBootstrap", PrepareBootstrap) {
+    releaseId.set("2026.02.12-r1%2Bapt.android-7")
+    checksum.set(providers.fileContents(layout.projectDirectory.file("bootstrap.sha256")).asText.map { it.trim() })
+    archive.set(bootstrapDirectory.map { it.file(archiveName) })
+    assemblyInclude.set(bootstrapDirectory.map { it.file("termux-bootstrap-archive.inc") })
 }
 
 tasks.configureEach {
     if (name.startsWith("configureNdkBuild") || name.startsWith("buildNdkBuild")) {
         dependsOn(downloadBootstrap)
     }
-    if (name == "testReleaseUnitTest") {
-        dependsOn(downloadBootstrap)
-        inputs.file(bootstrapArchive)
-        systemProperty("rustermux.bootstrapArchive", bootstrapArchive.absolutePath)
-    }
+}
+tasks.withType(Test).configureEach {
+    def bootstrapArchive = downloadBootstrap.flatMap { it.archive }
+    inputs.file(bootstrapArchive)
+    systemProperty("rustermux.bootstrapArchive", bootstrapArchive.get().asFile.absolutePath)
 }
 
 apply from: "termux-api.gradle"
