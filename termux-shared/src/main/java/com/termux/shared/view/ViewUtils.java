@@ -1,5 +1,6 @@
 package com.termux.shared.view;
 
+import android.app.ActionBar;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -12,8 +13,6 @@ import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.ActionBar;
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.shared.logger.Logger;
 
@@ -61,12 +60,8 @@ public class ViewUtils {
         int actionBarHeight = 0;
         boolean isInMultiWindowMode = false;
         Context context = view.getContext();
-        if (context instanceof AppCompatActivity) {
-            ActionBar actionBar = ((AppCompatActivity) context).getSupportActionBar();
-            if (actionBar != null) actionBarHeight = actionBar.getHeight();
-            isInMultiWindowMode = ((AppCompatActivity) context).isInMultiWindowMode();
-        } else if (context instanceof Activity) {
-            android.app.ActionBar actionBar = ((Activity) context).getActionBar();
+        if (context instanceof Activity) {
+            ActionBar actionBar = ((Activity) context).getActionBar();
             if (actionBar != null) actionBarHeight = actionBar.getHeight();
             isInMultiWindowMode = ((Activity) context).isInMultiWindowMode();
         }

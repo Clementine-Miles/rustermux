@@ -29,7 +29,18 @@ The verifier checks package identity, SDK levels, the ABI, the application debug
 
 Gradle 9.2.1 documents JDK 25 host and toolchain support. AGP 8.13.2 requires JDK 17 or later. Each module compiles Java 17 source and emits Java 17 class files, even when `javac` runs on a newer host. Android library availability comes from the Android SDK and Lint checks the API 34 runtime floor. [Gradle compatibility](https://docs.gradle.org/9.2.1/userguide/compatibility.html) · [AGP release notes](https://developer.android.com/build/releases/agp-8-13-0-release-notes) · [JDK configuration for Android](https://developer.android.com/build/jdks)
 
-Isolated host probes accepted Java 21 and 25 class files in D8 and R8. The baseline Robolectric 4.14.1 tests failed on JDK 25 because its ASM 9.7.1 could not read JDK 25 classes. Robolectric 4.18.1 uses ASM 9.11.1 and passes the JDK 25 suite. Temurin 28 EA build 26 generated class-file major 72, which D8 and R8 8.13.19 rejected. A future upgrade requires a released JDK, Gradle host and toolchain support, compatible D8/R8 and host test tooling, and a complete Release run at the proposed source and class target. Probe EA builds outside the production toolchain. JNI remains the native boundary. [OpenJDK builds](https://github.com/openjdk/jdk/tags) · [Robolectric's pinned ASM](https://github.com/robolectric/robolectric/blob/robolectric-4.18.1/gradle/libs.versions.toml)
+Isolated host probes accepted Java 21 and 25 class files in D8 and R8. A separate Java 21 build with `--configuration-cache -PjavaLanguageVersion=21` passed the full host Release suite, including APK verification. Java 17 remains the production source and class target. The baseline Robolectric 4.14.1 tests failed on JDK 25 because its ASM 9.7.1 could not read JDK 25 classes. Robolectric 4.18.1 uses ASM 9.11.1 and passes the JDK 25 suite. [Robolectric's pinned ASM](https://github.com/robolectric/robolectric/blob/robolectric-4.18.1/gradle/libs.versions.toml)
+
+For an optional Java 28 EA probe, keep the production `JAVA_HOME`. Set `JDK28_EA` to an isolated EA install and `AGP_BUILDER` to the resolved AGP `builder-8.13.2.jar` in the Gradle cache. From a temporary directory, run the following.
+
+```bash
+printf 'public class Probe {}\n' > Probe.java
+"$JDK28_EA/bin/javac" --release 28 Probe.java
+"$JAVA_HOME/bin/java" -cp "$AGP_BUILDER" com.android.tools.r8.D8 \
+  --min-api 34 --lib "$ANDROID_HOME/platforms/android-36/android.jar" Probe.class
+```
+
+Temurin 28 EA build 26 generated class-file major 72, which D8 and R8 8.13.19 rejected. A future upgrade requires a released JDK, Gradle host and toolchain support, compatible dexing and host test tools, and a complete Release run at the proposed source and class target. JNI remains the native boundary. [OpenJDK builds](https://github.com/openjdk/jdk/tags)
 
 The app's minimum SDK and native API are 34, its compile SDK is 36, and its target SDK is 28. The target preserves the existing userland's ability to execute files from the app's writable private prefix. The upstream `apt-android-7` name identifies the userland archive that the build verifies and embeds.
 
@@ -39,7 +50,9 @@ Android 10 introduced the writable-app-directory executable restriction for appl
 
 For a signed Release APK, give Gradle the path to the private keystore and its credentials through `RUSTERMUX_KEYSTORE`, `RUSTERMUX_KEYSTORE_PASSWORD`, `RUSTERMUX_KEY_ALIAS`, and `RUSTERMUX_KEY_PASSWORD`. Supply them through the build environment or a secret store. With all four set, the output is `app/build/outputs/apk/release/app-release.apk`. Without them the output is an unsigned build artifact, which Android requires you to sign before installation.
 
-Keep the same private signer for subsequent updates. APKs historically installed with the public development signer require users to export their data before moving to a separately signed installation. Android assigns a private UID to fresh installs on the supported platform. The legacy shared UID declaration allows Android to retain the UID of an existing compatible, same-signer installation. The application ID and prefix stay `com.termux` and `/data/data/com.termux/files/usr`.
+Keep the same private signer for subsequent updates. APKs historically installed with the public development signer require users to export their data before moving to a separately signed installation. The manifest's `sharedUserMaxSdkVersion=32` makes fresh supported installs private while preserving the shared UID of a compatible same-signer upgrade. The application ID and prefix stay `com.termux` and `/data/data/com.termux/files/usr`. [Android manifest documentation](https://developer.android.com/guide/topics/manifest/manifest-element#uid)
+
+Storage permissions and the legacy storage declaration support the target-28 shell's public storage links. The app also needs network access for the userland, wake locks and a foreground service for sessions, file install permission for opening APKs, and platform notification and vibration permissions. The Activity Manager bridge checks the Android background-launch allowance when starting activities or services. The API receiver and the terminal service are private. The exported document provider requires Android's document-management permission, and file sharing uses per-URI grants.
 
 For a device smoke test, install a privately signed APK and open a shell. Run `printf 'rustermux OK\n'`, `apt list --installed`, and `termux-battery-status`. Exercise session tabs, resize the window, reload a TOML setting, and verify clipboard and notification commands. For an in-place upgrade check, create a file and change an appearance setting first, then upgrade with the same signing identity and check the file, packages, and settings.
 
@@ -87,6 +100,8 @@ Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a 
 | `termux-shared` | Configuration, file and process helpers, and local socket and Activity Manager transport |
 
 Layout hierarchies are built in Java. The Android manifests and resource XML carry package components, localized strings, themes, launcher art, notification drawables, and platform shortcuts and declarations. Android manages permission grants and access to protected hardware. The integrated API uses a private receiver and verifies Unix socket peers. [Retained and removed Android commands](android-api.md)
+
+The app and shared library use Android framework activities, dialogs, themes, color handling, and notifications. Night mode uses Android's package-local configuration and the `values-night` theme resources. The only external production runtime library declared directly is `tomlj` in `termux-shared`; its ANTLR parser runtime and Checker Framework annotations appear in the resolved graph. AndroidX Annotation remains compile-only for nullability and resource checks. JUnit, Robolectric, and AndroidX Test remain in the test configurations.
 
 `ExecutionRequest` owns immutable launch arguments, mode, environment overrides, and the requested working directory. A shared preparer resolves the executable and directory off the UI thread. A request-specific environment override takes precedence over the normal application environment. An explicit invalid directory fails launch. New sessions opened from an active terminal use its working directory when available. The first session and other interactive launches without a directory use the configured default. Background notification actions default to the Termux home directory. The failsafe shell can use the app's files directory for recovery if the selected directory is unavailable.
 

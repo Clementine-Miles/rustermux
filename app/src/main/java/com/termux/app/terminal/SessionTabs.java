@@ -58,9 +58,8 @@ public final class SessionTabs extends LinearLayout {
         addView(add);
     }
 
-    public void render(List<SessionInfo> sessions, boolean showTabs, boolean controlEnabled) {
+    public void render(List<SessionInfo> sessions, boolean showTabs, boolean controlEnabled, UiColors colors) {
         Context context = getContext();
-        UiColors colors = UiColors.resolve(context);
         AppIcons.apply(mode, AppIcons.Icon.SESSION_MODE,
             context.getText(controlEnabled ? R.string.action_leave_session_control : R.string.action_enter_session_control));
         if (controlEnabled) mode.setText(R.string.session_control_indicator);

@@ -1,5 +1,7 @@
 package com.termux.app.activities;
 
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.net.Uri;
@@ -8,25 +10,20 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
-
-import androidx.appcompat.app.AlertDialog;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.SwitchCompat;
-import androidx.appcompat.widget.Toolbar;
+import android.widget.Toolbar;
 
 import com.termux.R;
 import com.termux.app.terminal.TerminalAppearance;
-import com.termux.shared.activity.media.AppCompatActivityUtils;
 import com.termux.shared.android.PackageUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.settings.config.ConfigKeys;
 import com.termux.shared.termux.settings.config.TermuxConfig;
-import com.termux.shared.theme.NightMode;
 import com.termux.shared.view.NativeViews;
 import com.termux.shared.view.UiColors;
 
-public final class SettingsActivity extends AppCompatActivity {
+public final class SettingsActivity extends Activity {
 
     private static final String SETTINGS_CHANGED = "settings_changed";
 
@@ -38,9 +35,8 @@ public final class SettingsActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        AppCompatActivityUtils.setNightMode(this, NightMode.getAppNightMode().getName(), true);
         config = TermuxConfig.get(this);
-        colors = UiColors.resolve(this);
+        colors = UiColors.resolve(this, config.snapshot());
 
         if (savedInstanceState != null && savedInstanceState.getBoolean(SETTINGS_CHANGED)) {
             onSettingsChanged();
@@ -51,7 +47,7 @@ public final class SettingsActivity extends AppCompatActivity {
         options.setPadding(inset, inset, inset, inset);
         options.setBackgroundColor(colors.background);
         Toolbar toolbar = NativeViews.showScrollPage(this, options);
-        AppCompatActivityUtils.setShowBackButtonInActionBar(this, true);
+        getActionBar().setDisplayHomeAsUpEnabled(true);
         colors.style(toolbar);
 
         TerminalAppearance appearance = new TerminalAppearance(this);
@@ -90,7 +86,7 @@ public final class SettingsActivity extends AppCompatActivity {
     }
 
     @Override
-    public boolean onSupportNavigateUp() {
+    public boolean onNavigateUp() {
         finish();
         return true;
     }
@@ -132,7 +128,7 @@ public final class SettingsActivity extends AppCompatActivity {
     }
 
     private void addToggle(int title, ConfigKeys.Key<Boolean> setting) {
-        SwitchCompat toggle = new SwitchCompat(this);
+        Switch toggle = new Switch(this);
         toggle.setText(title);
         toggle.setTextColor(colors.foreground);
         toggle.setThumbTintList(new ColorStateList(

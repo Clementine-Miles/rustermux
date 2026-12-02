@@ -19,14 +19,9 @@ android {
 }
 
 dependencies {
-    implementation libs.androidx.annotation
-    implementation libs.androidx.appcompat
-    implementation libs.androidx.core
+    compileOnly libs.androidx.annotation
     implementation project(":terminal-view")
 
-    // AndroidX still pulls the legacy stdlib-jdk7/8 modules. Align them with
-    // the stdlib that now contains their classes.
-    implementation platform(libs.kotlin.bom)
     implementation libs.tomlj
     testImplementation libs.junit4
     androidTestImplementation libs.androidx.test.junit

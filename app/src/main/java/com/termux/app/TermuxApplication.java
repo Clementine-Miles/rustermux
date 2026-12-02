@@ -1,6 +1,7 @@
 package com.termux.app;
 
 import android.app.Application;
+import android.app.UiModeManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -18,7 +19,6 @@ import com.termux.shared.termux.settings.config.ConfigKeys;
 import com.termux.shared.termux.settings.config.TermuxConfig;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
-import com.termux.shared.termux.theme.TermuxThemeUtils;
 
 public class TermuxApplication extends Application {
 
@@ -40,7 +40,6 @@ public class TermuxApplication extends Application {
         Logger.logDebug("Starting Application");
         ResultReturner.setContext(context);
 
-        TermuxThemeUtils.setAppNightMode(context);
         configureReload(context);
 
         // Check and create termux files directory. If failed to access it like in case of secondary
@@ -72,13 +71,15 @@ public class TermuxApplication extends Application {
     private void configureReload(Context context) {
         TermuxConfig config = TermuxConfig.get(context);
         final TermuxConfig.Snapshot[] applied = { config.snapshot() };
+        applyNightMode(applied[0].get(ConfigKeys.NIGHT_MODE));
         FileReceiverActivity.updateFileReceiverActivityComponentsState(context);
         config.addObserver(() -> {
             TermuxConfig.Snapshot current = config.snapshot();
             TermuxConfig.Snapshot previous = applied[0];
             applied[0] = current;
             Logger.setLogLevel(null, current.get(ConfigKeys.LOG_LEVEL));
-            TermuxThemeUtils.setAppNightMode(current.get(ConfigKeys.NIGHT_MODE));
+            String nightMode = current.get(ConfigKeys.NIGHT_MODE);
+            if (!previous.get(ConfigKeys.NIGHT_MODE).equals(nightMode)) applyNightMode(nightMode);
             if (!previous.get(ConfigKeys.FILE_SHARE_DISABLED).equals(current.get(ConfigKeys.FILE_SHARE_DISABLED))
                 || !previous.get(ConfigKeys.FILE_VIEW_DISABLED).equals(current.get(ConfigKeys.FILE_VIEW_DISABLED))) {
                 FileReceiverActivity.updateFileReceiverActivityComponentsState(context);
@@ -92,6 +93,15 @@ public class TermuxApplication extends Application {
                 }
             }
         }, new IntentFilter(TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY.ACTION_RELOAD_STYLE), Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    private void applyNightMode(String nightMode) {
+        int mode;
+        if ("true".equals(nightMode)) mode = UiModeManager.MODE_NIGHT_YES;
+        else if ("false".equals(nightMode)) mode = UiModeManager.MODE_NIGHT_NO;
+        else mode = UiModeManager.MODE_NIGHT_AUTO;
+        // AUTO clears the application override so the platform can follow system settings.
+        getSystemService(UiModeManager.class).setApplicationNightMode(mode);
     }
 
     private void reloadConfiguration(Context context, TermuxConfig config) {

@@ -8,8 +8,6 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 
-import androidx.core.graphics.ColorUtils;
-
 import com.termux.app.terminal.TermuxActivityRootView;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.view.NativeViews;
@@ -77,8 +75,8 @@ public final class TerminalScreen {
         keyboardButton.setTextColor(colors.foreground);
         settingsButton.setTextColor(colors.foreground);
         extraKeys.setBackgroundColor(colors.background);
-        int pressed = ColorUtils.blendARGB(colors.background, colors.foreground, 0.12f);
-        extraKeys.setButtonColors(colors.foreground, colors.accent, colors.background, pressed);
+        extraKeys.setButtonColors(colors.foreground, colors.accent, colors.background,
+            colors.extraKeyPressedBackground());
     }
 
     private static Button controlButton(Context context) {

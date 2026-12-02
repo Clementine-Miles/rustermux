@@ -1,17 +1,18 @@
 package com.termux.app.api.file;
 
+import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Patterns;
 
 import androidx.annotation.NonNull;
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.R;
-import com.termux.shared.android.PackageUtils;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.net.uri.UriUtils;
@@ -34,9 +35,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
-public class FileReceiverActivity extends AppCompatActivity {
+public class FileReceiverActivity extends Activity {
 
     static final String TERMUX_RECEIVEDIR = TermuxConstants.TERMUX_FILES_DIR_PATH + "/home/downloads";
     static final String EDITOR_PROGRAM = TermuxConstants.TERMUX_HOME_DIR_PATH + "/bin/termux-file-editor";
@@ -76,7 +80,7 @@ public class FileReceiverActivity extends AppCompatActivity {
 
         if (Intent.ACTION_SEND.equals(action) && type != null) {
             final String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
-            final Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            final Uri sharedUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
 
             if (sharedUri != null) {
                 handleContentUri(sharedUri, sharedTitle);
@@ -249,39 +253,30 @@ public class FileReceiverActivity extends AppCompatActivity {
         finish();
     }
 
-    /**
-     * Update {@link TERMUX_APP#FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME} component state depending on
-     * {@code preferences.disable-file-share-receiver} value and
-     * {@link TERMUX_APP#FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME} component state depending on
-     * {@code preferences.disable-file-view-receiver} value.
-     */
+    private static final Executor COMPONENT_UPDATES = Executors.newSingleThreadExecutor(
+        work -> new Thread(work, "file-receiver-components"));
+
+    /** Apply both externally visible aliases from one configuration snapshot. */
     public static void updateFileReceiverActivityComponentsState(@NonNull Context context) {
-        new Thread() {
-            @Override
-            public void run() {
-                TermuxConfig.Snapshot settings = TermuxConfig.get(context).snapshot();
-
-                String errmsg;
-                boolean state;
-
-                state = !settings.get(ConfigKeys.FILE_SHARE_DISABLED);
-                Logger.logVerbose(LOG_TAG, "Setting " + TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME + " component state to " + state);
-                errmsg = PackageUtils.setComponentState(context,TermuxConstants.TERMUX_PACKAGE_NAME,
-                    TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME,
-                    state, null, false, false);
-                if (errmsg != null)
-                    Logger.logError(LOG_TAG, errmsg);
-
-                state = !settings.get(ConfigKeys.FILE_VIEW_DISABLED);
-                Logger.logVerbose(LOG_TAG, "Setting " + TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME + " component state to " + state);
-                errmsg = PackageUtils.setComponentState(context,TermuxConstants.TERMUX_PACKAGE_NAME,
-                    TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME,
-                    state, null, false, false);
-                if (errmsg != null)
-                    Logger.logError(LOG_TAG, errmsg);
-
+        Context app = context.getApplicationContext();
+        TermuxConfig.Snapshot settings = TermuxConfig.get(app).snapshot();
+        COMPONENT_UPDATES.execute(() -> {
+            try {
+                app.getPackageManager().setComponentEnabledSettings(List.of(
+                    componentSetting(app, TERMUX_APP.FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME,
+                        !settings.get(ConfigKeys.FILE_SHARE_DISABLED)),
+                    componentSetting(app, TERMUX_APP.FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME,
+                        !settings.get(ConfigKeys.FILE_VIEW_DISABLED))));
+            } catch (IllegalArgumentException | SecurityException failure) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Could not update file receiver aliases", failure);
             }
-        }.start();
+        });
     }
 
+    private static PackageManager.ComponentEnabledSetting componentSetting(
+            Context context, String className, boolean enabled) {
+        return new PackageManager.ComponentEnabledSetting(new ComponentName(context, className),
+            enabled ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP);
+    }
 }

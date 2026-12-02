@@ -8,6 +8,4 @@
     public int pid;
     public int uid;
     public int gid;
-    public java.lang.String pname;
-    public java.lang.String cmdline;
 }

@@ -1,6 +1,7 @@
 package com.termux.app;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -34,7 +35,6 @@ import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
 import com.termux.shared.diagnostics.DiagnosticActivity;
 import com.termux.shared.activity.ActivityUtils;
-import com.termux.shared.activity.media.AppCompatActivityUtils;
 import com.termux.shared.data.IntentUtils;
 import com.termux.shared.android.PermissionUtils;
 import com.termux.shared.data.DataUtils;
@@ -51,7 +51,6 @@ import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.interact.TextInputDialogUtils;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.termux.theme.TermuxThemeUtils;
 import com.termux.shared.view.ViewUtils;
 import com.termux.shared.view.UiColors;
 import com.termux.terminal.TerminalSession;
@@ -61,7 +60,6 @@ import com.termux.view.TerminalViewClient;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
 
 import java.util.Collections;
 import java.util.EnumMap;
@@ -81,7 +79,7 @@ import java.util.UUID;
  * </ul>
  * about memory leaks.
  */
-public final class TermuxActivity extends AppCompatActivity implements ServiceConnection {
+public final class TermuxActivity extends Activity implements ServiceConnection {
 
     /**
      * The connection to the {@link TermuxService}. Requested in {@link #onCreate(Bundle)} with a call to
@@ -114,6 +112,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     TermuxActivityRootView mTermuxActivityRootView;
 
     private TerminalScreen mScreen;
+    private UiColors mUiColors;
 
     /**
      * The space at the bottom of {@link @mTermuxActivityRootView} of the {@link TermuxActivity}.
@@ -245,7 +244,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mConfig = TermuxConfig.get(this);
         mAppliedConfig = mConfig.snapshot();
         mAppliedReloadGeneration = mConfig.reloadGeneration();
-        setActivityTheme();
         loadSessionShortcuts(configuration());
 
         super.onCreate(savedInstanceState);
@@ -465,12 +463,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return mAppliedConfig;
     }
 
-    private void setActivityTheme() {
-        String nightMode = configuration().get(ConfigKeys.NIGHT_MODE);
-        TermuxThemeUtils.setAppNightMode(nightMode);
-        AppCompatActivityUtils.setNightMode(this, nightMode, true);
-    }
-
     private void setMargins() {
         TermuxConfig.Snapshot config = configuration();
         int horizontal = config.get(ConfigKeys.MARGIN_HORIZONTAL);
@@ -553,9 +545,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private void refreshControlAppearance() {
-        UiColors colors = UiColors.resolve(this);
-        mScreen.setColors(colors);
-        if (mEmptySessionsMessage != null) mEmptySessionsMessage.setTextColor(colors.foreground);
+        mUiColors = UiColors.resolve(this, configuration());
+        mScreen.setColors(mUiColors);
+        if (mEmptySessionsMessage != null) mEmptySessionsMessage.setTextColor(mUiColors.foreground);
         AppIcons.apply(mScreen.keyboardButton, AppIcons.Icon.KEYBOARD, getText(R.string.action_toggle_soft_keyboard));
         AppIcons.apply(mScreen.settingsButton, AppIcons.Icon.SETTINGS, getText(R.string.action_open_settings));
     }
@@ -573,6 +565,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         mEmptySessionsMessage = new TextView(this);
         mEmptySessionsMessage.setText(R.string.no_terminal_sessions);
+        mEmptySessionsMessage.setTextColor(mUiColors.foreground);
         mEmptySessionsMessage.setGravity(Gravity.CENTER);
         mScreen.terminalContainer.addView(mEmptySessionsMessage, 0,
             new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -939,7 +932,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         boolean empty = sessions.isEmpty();
         boolean controlsVisible = showsSessionTabs() || mSessionControl || empty;
         mScreen.setControlsVisible(controlsVisible);
-        mSessionTabs.render(sessions, controlsVisible, mSessionControl);
+        mSessionTabs.render(sessions, controlsVisible, mSessionControl, mUiColors);
         if (!empty) mPreviousProcessHadSessions = false;
         mEmptySessionsMessage.setText(mPreviousProcessHadSessions ? R.string.sessions_lost_with_process : R.string.no_terminal_sessions);
         mEmptySessionsMessage.setVisibility(empty ? View.VISIBLE : View.GONE);
@@ -1045,9 +1038,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mTermuxTerminalViewClient.cancelFontPreview();
         }
 
-        boolean nightMode = changed(previous, config, ConfigKeys.NIGHT_MODE);
-        if (nightMode) setActivityTheme();
-        if (nightMode || changed(previous, config, ConfigKeys.UI_BACKGROUND, ConfigKeys.UI_FOREGROUND,
+        if (changed(previous, config, ConfigKeys.UI_BACKGROUND, ConfigKeys.UI_FOREGROUND,
             ConfigKeys.UI_ACCENT, ConfigKeys.ICON_KEYBOARD, ConfigKeys.ICON_SETTINGS,
             ConfigKeys.ICON_NEW_SESSION, ConfigKeys.ICON_SESSION_MODE)) refreshControlAppearance();
         if (changed(previous, config, ConfigKeys.EXTRA_KEYS, ConfigKeys.EXTRA_KEYS_STYLE,

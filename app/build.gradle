@@ -85,9 +85,7 @@ android {
 }
 
 dependencies {
-    implementation libs.androidx.annotation
-    implementation libs.androidx.appcompat
-    implementation libs.androidx.core
+    compileOnly libs.androidx.annotation
     implementation project(":terminal-view")
     implementation project(":termux-shared")
 

@@ -19,6 +19,6 @@ tasks.withType(Test).configureEach {
 }
 
 dependencies {
-    implementation libs.androidx.annotation
+    compileOnly libs.androidx.annotation
     testImplementation libs.junit4
 }

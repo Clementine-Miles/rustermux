@@ -1,12 +1,10 @@
 package com.termux.shared.net.socket.local;
 
-import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 
 import com.termux.shared.logger.Logger;
 
 /** The {@link PeerCred} of the {@link LocalClientSocket} containing info of client/peer. */
-@Keep
 public class PeerCred {
 
     public static final String LOG_TAG = "PeerCred";

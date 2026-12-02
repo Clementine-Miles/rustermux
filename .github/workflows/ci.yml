@@ -48,11 +48,18 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/rustermux-release.log"
-          if ./gradlew --console=plain clean :app:assembleRelease testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest 2>&1 | tee "$log"; then
-            exit 0
-          else
-            result=$?
-          fi
+          for attempt in 1 2 3; do
+            if ./gradlew --console=plain clean :app:assembleRelease testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest 2>&1 | tee "$log"; then
+              exit 0
+            else
+              result=$?
+            fi
+            if (( attempt == 3 )) || ! grep -q 'Received status code 429 from server: Too Many Requests' "$log"; then
+              break
+            fi
+            printf 'Dependency server rate limited the build. Retrying in %d seconds.\n' "$((attempt * 30))"
+            sleep "$((attempt * 30))"
+          done
           python3 - "$log" <<'PYTHON'
           from pathlib import Path
           import sys

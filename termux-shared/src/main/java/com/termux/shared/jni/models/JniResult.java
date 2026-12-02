@@ -2,7 +2,6 @@ package com.termux.shared.jni.models;
 
 import android.system.ErrnoException;
 
-import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 
 import com.termux.shared.logger.Logger;
@@ -16,7 +15,6 @@ import java.io.IOException;
  * https://docs.oracle.com/javase/7/docs/technotes/guides/jni/spec/functions.html
  * https://developer.android.com/training/articles/perf-jni
  */
-@Keep
 public class JniResult {
 
     /**

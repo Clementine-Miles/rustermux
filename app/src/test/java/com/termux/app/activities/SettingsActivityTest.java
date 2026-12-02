@@ -2,17 +2,18 @@ package com.termux.app.activities;
 
 import android.app.Activity;
 import android.app.Application;
+import android.graphics.Color;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Switch;
 import android.widget.TextView;
-
-import androidx.appcompat.widget.SwitchCompat;
 
 import com.termux.R;
 import com.termux.shared.termux.settings.config.ConfigKeys;
 import com.termux.shared.termux.settings.config.TermuxConfig;
+import com.termux.shared.view.UiColors;
 
 import org.junit.After;
 import org.junit.Before;
@@ -75,7 +76,7 @@ public class SettingsActivityTest {
         RuntimeEnvironment.setFontScale(1.5f);
         ActivityController<SettingsActivity> controller = Robolectric.buildActivity(SettingsActivity.class).setup();
         SettingsActivity settings = controller.get();
-        SwitchCompat keyboard = (SwitchCompat) setting(settings, R.string.settings_soft_keyboard);
+        Switch keyboard = (Switch) setting(settings, R.string.settings_soft_keyboard);
         assertTrue(keyboard.isChecked());
 
         keyboard.performClick();
@@ -83,7 +84,7 @@ public class SettingsActivityTest {
         awaitSettingWrite(keyboard::isEnabled);
         assertTrue(config.reload());
         assertFalse(config.snapshot().get(ConfigKeys.SOFT_KEYBOARD));
-        assertFalse(((SwitchCompat) setting(controller.recreate().get(), R.string.settings_soft_keyboard)).isChecked());
+        assertFalse(((Switch) setting(controller.recreate().get(), R.string.settings_soft_keyboard)).isChecked());
     }
 
     @Test
@@ -93,7 +94,7 @@ public class SettingsActivityTest {
         Files.createDirectories(path.getParent());
         String invalid = "[input\nsoft-keyboard = true";
         Files.write(path, invalid.getBytes(StandardCharsets.UTF_8));
-        SwitchCompat keyboard = (SwitchCompat) setting(settings, R.string.settings_soft_keyboard);
+        Switch keyboard = (Switch) setting(settings, R.string.settings_soft_keyboard);
         assertTrue(keyboard.isChecked());
 
         keyboard.performClick();
@@ -103,6 +104,17 @@ public class SettingsActivityTest {
         assertEquals(invalid, new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
         assertNotNull(config.diagnostic());
         assertEquals(Activity.RESULT_CANCELED, shadowOf(settings).getResultCode());
+    }
+
+    @Test
+    @Config(qualifiers = "night")
+    public void frameworkNightThemeKeepsSettingsControlsReadable() {
+        SettingsActivity settings = Robolectric.setupActivity(SettingsActivity.class);
+        UiColors colors = UiColors.resolve(settings, config.snapshot());
+
+        assertTrue(Color.luminance(colors.background) < 0.2f);
+        assertEquals(colors.foreground, setting(settings, R.string.settings_soft_keyboard).getCurrentTextColor());
+        assertNotNull(settings.getActionBar());
     }
 
     private static void awaitSettingWrite(BooleanSupplier completed) throws InterruptedException {

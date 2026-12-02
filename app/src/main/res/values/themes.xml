@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.TermuxApp.DayNight.DarkActionBar" parent="Theme.AppCompat.DayNight.DarkActionBar">
-        <item name="colorPrimary">#212121</item>
-        <item name="colorPrimaryDark">@android:color/black</item>
-        <item name="colorAccent">#c4001d</item>
+    <style name="Theme.TermuxApp.Platform" parent="android:style/Theme.Material.Light.DarkActionBar" />
+
+    <style name="Theme.TermuxApp.DayNight.DarkActionBar" parent="Theme.TermuxApp.Platform">
+        <item name="android:colorPrimary">#212121</item>
+        <item name="android:colorPrimaryDark">@android:color/black</item>
+        <item name="android:colorAccent">#c4001d</item>
     </style>
 
     <style name="Theme.TermuxApp.DayNight.NoActionBar" parent="Theme.TermuxApp.DayNight.DarkActionBar">
-        <item name="windowActionBar">false</item>
-        <item name="windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 
     <style name="Theme.TermuxActivity.DayNight.NoActionBar" parent="Theme.TermuxApp.DayNight.NoActionBar">
