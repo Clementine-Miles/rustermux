@@ -5,8 +5,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.os.Process;
 
-import androidx.annotation.Nullable;
-
 import com.termux.shared.android.PackageUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.shell.command.ExecutionRequest;
@@ -14,17 +12,12 @@ import com.termux.shared.termux.TermuxBootstrap;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
 
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -41,81 +34,34 @@ public final class TermuxShellEnvironment {
 
     private TermuxShellEnvironment() {}
 
-    public static final class Prepared {
-        public final File directory;
-        public final List<String> command;
-        public final Map<String, String> environment;
-        private final boolean login;
-
-        Prepared(Path directory, List<String> command, Map<String, String> environment, boolean login) {
-            this.directory = directory.toFile();
-            this.command = List.copyOf(command);
-            this.environment = Map.copyOf(environment);
-            this.login = login;
-        }
-
-        public String[] terminalArguments() {
-            String[] arguments = command.toArray(new String[0]);
-            String name = new File(arguments[0]).getName();
-            arguments[0] = login ? "-" + name : name;
-            return arguments;
-        }
-
-        public String[] terminalEnvironment() {
-            return new TreeMap<>(environment).entrySet().stream()
-                .map(entry -> entry.getKey() + "=" + entry.getValue())
-                .toArray(String[]::new);
-        }
-    }
-
-    /** Inherited Android values supply defaults. Request overrides apply before the actual PWD. */
-    public static Prepared prepare(Context context, ExecutionRequest request) throws IOException {
-        boolean failsafe = request.mode == ExecutionRequest.Mode.FAILSAFE;
-        Map<String, String> environment = buildEnvironment(context, failsafe);
+    /** Request overrides apply before the actual PWD. Recovery does not require the package prefix. */
+    public static CommandPreparation.Prepared prepare(Context context, ExecutionRequest request) throws IOException {
+        boolean recovery = request.mode == ExecutionRequest.Mode.FAILSAFE;
+        Map<String, String> environment = buildEnvironment(context, recovery);
         environment.putAll(request.environment);
         try {
-            Path directory = resolveDirectory(request.workingDirectory);
+            Path home = TermuxConstants.TERMUX_HOME_DIR.toPath();
+            Path recoveryDirectory = recovery ? context.getFilesDir().toPath() : null;
+            Path directory = CommandPreparation.resolveDirectory(home, request.workingDirectory, recoveryDirectory);
             environment.put("PWD", directory.toString());
-            validateEnvironment(environment);
-            for (String argument : request.arguments) {
-                if (!isProcessString(argument)) throw new IOException("An invalid command argument was supplied");
-            }
+            CommandPreparation.validateInputs(request.arguments, environment);
+
             String executable = request.executable;
-            boolean login = false;
+            boolean login = executable == null && request.mode == ExecutionRequest.Mode.TERMINAL;
             if (executable == null) {
-                if (request.mode == ExecutionRequest.Mode.BACKGROUND) throw new IOException("No executable was specified");
-                executable = failsafe ? "/system/bin/sh" : findLoginShell();
-                login = !failsafe;
+                executable = switch (request.mode) {
+                    case TERMINAL -> findLoginShell();
+                    case FAILSAFE -> "/system/bin/sh";
+                    case BACKGROUND -> throw new IOException("No executable was specified");
+                };
             }
-            Path path = resolveExecutable(directory, executable, environment.get("PATH"));
-            List<String> command = prepareArguments(path, request.arguments, TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
-            return new Prepared(directory, command, environment, login);
+            Path path = CommandPreparation.resolveExecutable(directory, executable, environment.get("PATH"));
+            Path legacyInterpreters = recovery ? null : Path.of(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
+            List<String> command = CommandPreparation.prepareArguments(path, request.arguments, legacyInterpreters);
+            return new CommandPreparation.Prepared(directory, command, environment, login);
         } catch (InvalidPathException invalid) {
             throw new IOException("The requested executable or working directory is invalid", invalid);
         }
-    }
-
-    static Path resolveDirectory(@Nullable String value) throws IOException {
-        if (value != null && value.isEmpty()) throw new IOException("The working directory is empty");
-        Path home = TermuxConstants.TERMUX_HOME_DIR.toPath();
-        if (value == null) Files.createDirectories(home);
-        Path directory = value == null ? home : home.resolve(value);
-        if (!Files.isDirectory(directory)) throw new IOException("The requested working directory is unavailable: " + directory);
-        return directory.toAbsolutePath();
-    }
-
-    static Path resolveExecutable(Path directory, String executable, @Nullable String path) throws IOException {
-        if (executable.isEmpty()) throw new IOException("The executable is empty");
-        if (executable.indexOf('/') >= 0) {
-            Path candidate = directory.resolve(executable);
-            if (Files.isRegularFile(candidate)) return candidate;
-        } else if (path != null) {
-            for (String element : path.split(":", -1)) {
-                Path candidate = directory.resolve(element).resolve(executable);
-                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
-            }
-        }
-        throw new IOException("The requested executable is unavailable: " + executable);
     }
 
     private static String findLoginShell() throws IOException {
@@ -124,63 +70,6 @@ public final class TermuxShellEnvironment {
             if (Files.isRegularFile(shell) && Files.isExecutable(shell)) return shell.toString();
         }
         throw new IOException("No executable login shell was found in the package prefix");
-    }
-
-    /** Translate legacy /bin and /usr/bin shebangs without interpreting the user's arguments. */
-    static List<String> prepareArguments(Path executable, List<String> arguments, String prefixBin) throws IOException {
-        List<String> command = new ArrayList<>();
-        byte[] header;
-        try (InputStream input = Files.newInputStream(executable)) {
-            header = input.readNBytes(256);
-        } catch (AccessDeniedException failure) {
-            // An execute-only binary may still be launched by the kernel.
-            if (!Files.isExecutable(executable)) throw failure;
-            header = null;
-        }
-        if (header == null) {
-            command.add(executable.toString());
-            command.addAll(arguments);
-            return command;
-        }
-        boolean elf = header.length >= 4 && header[0] == 0x7f && header[1] == 'E' &&
-            header[2] == 'L' && header[3] == 'F';
-        boolean shebang = header.length >= 2 && header[0] == '#' && header[1] == '!';
-        if (shebang) {
-            int end = 2;
-            while (end < header.length && header[end] != '\n' && header[end] != 0) end++;
-            String directive = StandardCharsets.UTF_8.newDecoder()
-                .decode(ByteBuffer.wrap(header, 2, end - 2)).toString().trim();
-            int split = 0;
-            while (split < directive.length() && directive.charAt(split) != ' ' &&
-                    directive.charAt(split) != '\t') split++;
-            String interpreter = directive.substring(0, split);
-            if (interpreter.startsWith("/bin/") || interpreter.startsWith("/usr/bin/")) {
-                command.add(Path.of(prefixBin, new File(interpreter).getName()).toString());
-                String option = directive.substring(split).trim();
-                if (!option.isEmpty()) command.add(option);
-            }
-        } else if (!elf && isText(header)) {
-            command.add(Path.of(prefixBin, "sh").toString());
-        }
-        command.add(executable.toString());
-        command.addAll(arguments);
-        return command;
-    }
-
-    private static boolean isText(byte[] header) {
-        for (byte value : header) if (value == 0) return false;
-        return true;
-    }
-
-    private static void validateEnvironment(Map<String, String> environment) throws IOException {
-        for (Map.Entry<String, String> entry : environment.entrySet()) {
-            if (!entry.getKey().matches("[a-zA-Z_][a-zA-Z0-9_]*") || !isProcessString(entry.getValue()))
-                throw new IOException("An invalid shell environment variable was supplied");
-        }
-    }
-
-    private static boolean isProcessString(String value) {
-        return value.indexOf('\0') < 0 && StandardCharsets.UTF_8.newEncoder().canEncode(value);
     }
 
     private static Map<String, String> buildEnvironment(Context context, boolean failsafe) {
@@ -232,7 +121,7 @@ public final class TermuxShellEnvironment {
         try {
             Path temporary = Files.createTempFile(destination.getParent(), ".termux-env-", ".tmp");
             try {
-                Files.write(temporary, dotenv(buildEnvironment(context, false)).getBytes(StandardCharsets.UTF_8));
+                Files.write(temporary, CommandPreparation.dotenv(buildEnvironment(context, false)).getBytes(StandardCharsets.UTF_8));
                 Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temporary);
@@ -240,19 +129,5 @@ public final class TermuxShellEnvironment {
         } catch (IOException failure) {
             Logger.logError(LOG_TAG, "Could not publish the shell environment: " + failure.getMessage());
         }
-    }
-
-    static String dotenv(Map<String, String> values) {
-        StringBuilder output = new StringBuilder();
-        new TreeMap<>(values).forEach((name, value) -> {
-            output.append("export ").append(name).append("=\"");
-            for (int i = 0; i < value.length(); i++) {
-                char character = value.charAt(i);
-                if (character == '"' || character == '\\' || character == '$' || character == '`') output.append('\\');
-                output.append(character);
-            }
-            output.append("\"\n");
-        });
-        return output.toString();
     }
 }

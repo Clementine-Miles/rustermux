@@ -32,15 +32,6 @@ public abstract class LocalSocketManagerClientBase implements ILocalSocketManage
             localSocketManager.getLocalSocketRunConfig(), clientSocket));
     }
 
-    @Override
-    public void onClientAccepted(@NonNull LocalSocketManager localSocketManager,
-                                 @NonNull LocalClientSocket clientSocket) {
-        // Just close socket and let child class handle any required communication
-        clientSocket.closeClientSocket(true);
-    }
-
-
-
     protected abstract String getLogTag();
 
 }

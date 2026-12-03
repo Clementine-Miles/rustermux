@@ -37,6 +37,7 @@ import com.termux.shared.notification.NotificationUtils;
 import com.termux.shared.android.PermissionUtils;
 import com.termux.shared.shell.command.ExecutionRequest;
 import com.termux.shared.shell.command.ExecutionRequest.Mode;
+import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 
@@ -346,12 +347,8 @@ public final class TermuxService extends Service {
     }
 
     private TerminalSession.PtyLaunch prepareTerminal(ExecutionRequest request) throws IOException {
-        if (request.mode == Mode.FAILSAFE && !new java.io.File(request.workingDirectory).isDirectory()) {
-            request = new ExecutionRequest(request.mode, request.executable, request.arguments.toArray(new String[0]),
-                getFilesDir().getPath(), request.environment);
-        }
-        TermuxShellEnvironment.Prepared launch = TermuxShellEnvironment.prepare(this, request);
-        return new TerminalSession.PtyLaunch(launch.command.get(0), launch.directory.getPath(),
+        CommandPreparation.Prepared launch = TermuxShellEnvironment.prepare(this, request);
+        return new TerminalSession.PtyLaunch(launch.command().get(0), launch.directory().toString(),
             launch.terminalArguments(), launch.terminalEnvironment());
     }
 

@@ -25,6 +25,8 @@ python3 tools/test_api_transport.py   # Linux host, with a C compiler and Python
 
 The verifier checks package identity, SDK levels, the ABI, the application debug flag, the embedded AArch64 bootstrap, ELF hardening, 16 KiB ELF and ZIP alignment, and the packaged commands and component boundaries. It verifies the signature when the APK is signed. The Linux transport tests run the real client source with a host Activity Manager fixture. The instrumentation APK is a separate artifact signed by the local Android test tooling. Building it does not execute its tests. A later device pass can use `./gradlew :termux-shared:connectedReleaseAndroidTest` with a booted ARM64 Android 14+ device.
 
+When Maven Central rate limits dependency downloads, `-PcentralAlternate=true` selects its `repo1.maven.org` endpoint for project dependencies. Dependency coordinates stay pinned in the same catalog. CI retries only after detecting a Maven Central HTTP 429. [Maven Central endpoints](https://central.sonatype.org/consume/)
+
 ### Java 28 migration
 
 Gradle 9.2.1 documents JDK 25 host and toolchain support. AGP 8.13.2 requires JDK 17 or later. Each module compiles Java 17 source and emits Java 17 class files, even when `javac` runs on a newer host. Android library availability comes from the Android SDK and Lint checks the API 34 runtime floor. [Gradle compatibility](https://docs.gradle.org/9.2.1/userguide/compatibility.html) · [AGP release notes](https://developer.android.com/build/releases/agp-8-13-0-release-notes) · [JDK configuration for Android](https://developer.android.com/build/jdks)
@@ -82,7 +84,7 @@ On first use the app imports supported values from the existing properties, cust
 
 Run `termux-reload-settings` after editing. Most settings apply in place, and a theme change may recreate the Activity while the service keeps its sessions. A terminal palette change affects terminal colors, while an unrelated setting leaves OSC color changes in running sessions alone. An explicit reload also resets temporary presentation overrides. Working directory and transcript size apply to new sessions. Restart the app process after changing `terminal.am-socket`.
 
-Settings changes are serialized off the UI thread. Font gestures preview in memory and commit at the end of the gesture. The writer checks for external edits around the atomic replacement, and reports detected conflicts. An unrelated editor can still write outside the app's advisory lock. The app-private `rustermux_state` store owns operational counters and initialization markers, and Android owns permissions, component enablement, and notification settings.
+Settings changes are serialized off the UI thread. The UI consumes an immutable result from each operation, including its snapshot, diagnostic, and reload generation. Font gestures preview in memory and commit at the end of the gesture. The writer checks for external edits around the atomic replacement, and reports detected conflicts. An unrelated editor can still write outside the app's advisory lock. The app-private `rustermux_state` store owns operational counters and initialization markers, and Android owns permissions, component enablement, and notification settings.
 
 ## Session controls
 
@@ -92,22 +94,38 @@ Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a 
 
 ## Architecture
 
-| Module | Responsibility |
-| --- | --- |
-| `app` | Native Activity views, service-owned sessions, staged bootstrap installation, and integrated Android APIs |
-| `terminal-emulator` | Terminal parser, screen buffers, Sixel, and the PTY JNI layer |
-| `terminal-view` | Canvas rendering, keyboard input, selection, and accessibility |
-| `termux-shared` | Configuration, file and process helpers, and local socket and Activity Manager transport |
+| Module | Responsibility | Project dependencies |
+| --- | --- | --- |
+| `app` | Android Activity views, service-owned sessions, staged bootstrap installation, and integrated Android APIs | `terminal-view`, `termux-shared` |
+| `terminal-emulator` | Terminal parser, screen buffers, Sixel, and the PTY JNI layer | None |
+| `terminal-view` | Canvas rendering, keyboard input, selection, and accessibility | `terminal-emulator` |
+| `termux-shared` | Configuration, file and process helpers, and local socket and Activity Manager transport | `terminal-view` |
 
 Layout hierarchies are built in Java. The Android manifests and resource XML carry package components, localized strings, themes, launcher art, notification drawables, and platform shortcuts and declarations. Android manages permission grants and access to protected hardware. The integrated API uses a private receiver and verifies Unix socket peers. [Retained and removed Android commands](android-api.md)
 
 The app and shared library use Android framework activities, dialogs, themes, color handling, and notifications. Night mode uses Android's package-local configuration and the `values-night` theme resources. The only external production runtime library declared directly is `tomlj` in `termux-shared`; its ANTLR parser runtime and Checker Framework annotations appear in the resolved graph. AndroidX Annotation remains compile-only for nullability and resource checks. JUnit, Robolectric, and AndroidX Test remain in the test configurations.
 
-`ExecutionRequest` owns immutable launch arguments, mode, environment overrides, and the requested working directory. A shared preparer resolves the executable and directory off the UI thread. A request-specific environment override takes precedence over the normal application environment. An explicit invalid directory fails launch. New sessions opened from an active terminal use its working directory when available. The first session and other interactive launches without a directory use the configured default. Background notification actions default to the Termux home directory. The failsafe shell can use the app's files directory for recovery if the selected directory is unavailable.
+`ExecutionRequest` owns immutable launch arguments, mode, environment overrides, and the requested working directory. `TermuxShellEnvironment` gathers Android identity and defaults. Portable `CommandPreparation` resolves the executable and directory off the UI thread. Request-specific environment values take precedence, and `PWD` reflects the resolved launch directory. An explicit invalid directory fails a userland launch. New sessions opened from an active terminal use its working directory when available. The first session and other interactive launches without a directory use the configured default. Background notification actions default to the Termux home directory.
+
+Failsafe uses `/system/bin/sh` and the Android PATH. It can use the app's files directory when the requested directory is unavailable and skips Termux shebang translation. It can start before Bootstrap and retains Termux metadata for compatibility. Future Android Native Shell and explicitly authorized Root Shell profiles can supply their own environment and authorization policies to the same command preparation and PTY layers.
 
 `SessionRegistry` owns ordered interactive session identities and selection. `TerminalSession` owns each PTY's asynchronous startup, I/O, process identity, and lifecycle. After child exit, it allows up to 500 ms for the PTY reader to drain, renders the output accepted into its queue, and can discard bytes still unread from the PTY. This bounds shutdown when a descendant holds the slave open. The Android service stays alive across ordinary Activity recreation and releases its sessions when it stops. Non-interactive notification actions use a separate process runner with `/dev/null` streams because these actions have no terminal or output consumer.
 
 Low-level launch and filesystem operations preserve exceptions and their causes. The surviving numeric compatibility errors are immutable and scoped to filesystem and local-socket boundaries. The local diagnostic viewer displays bounded plain text and can copy it on request. The app keeps the latest crash record in private storage for up to 14 days. It omits terminal transcripts, configuration files, and process environments from automatic records.
+
+### Rust migration boundaries
+
+| Replacement candidate | Contract to preserve |
+| --- | --- |
+| TOML parsing, validation, and migration | Decoded snapshots, diagnostics, atomic replacement, and last-known-good recovery. Android supplies paths, assets, and legacy preferences. |
+| Terminal parser, Unicode, and screen buffers | Byte input, terminal state updates, and bounded storage. Android Canvas rendering, input methods, and accessibility remain in the View. |
+| Launch preparation and PTY process handling | Immutable executable, argv, cwd, and environment. The native layer reports startup errno and child identity. Java retains session order, selection, and lifetime policy. |
+| Local sockets and API CLI | Unix peer credentials, request framing, timeouts, and wire-level output and exit status. Android dispatch, permissions, and notifications remain on the platform side. |
+| Bootstrap validation and filesystem operations | The pinned archive, explicit installation roots, staged publication, and guarded deletion. Android owns app storage discovery and progress presentation. |
+
+Use the NDK's `aarch64-linux-android` toolchain for future native work. Java calls JNI with UTF-8 buffers and primitive fields. Path and argument buffers are borrowed for the call only. On successful launch the caller adopts the master PTY descriptor once. The session controls startup cancellation, signaling, draining, and final close. The process waiter keeps the child identity valid until the synchronized reap. For local IPC, the listener closes its descriptor after shutdown wakes `accept`. Each accepted descriptor is closed by its connection handler. The Activity Manager socket accepts one UTF-8 request of at most 1 MiB and replies once using the existing status, stdout, and stderr framing.
+
+Keep future native handles opaque and their ownership explicit. JNI calls run on Java-attached threads. A future native callback thread must attach before calling Java and release its references and attachment when it finishes. Return structured errors or surface a pending Java exception at JNI. Rust panics must be contained before returning through JNI or a C ABI. Keep Android objects on the Java side of the boundary.
 
 ## Upstream sources
 

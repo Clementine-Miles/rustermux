@@ -204,13 +204,13 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         if (fontWritePending || fontPreview == 0) return;
         int value = fontPreview;
         fontWritePending = true;
-        TermuxConfig.get(mActivity).setAsync(ConfigKeys.FONT_SIZE, fontEditBase, value, success -> {
+        TermuxConfig.get(mActivity).setAsync(ConfigKeys.FONT_SIZE, fontEditBase, value, update -> {
             fontWritePending = false;
             if (mActivity.isDestroyed()) return;
-            if (!success || fontPreview == value) fontPreview = 0;
-            if (!success) {
+            if (!update.succeeded() || fontPreview == value) fontPreview = 0;
+            if (!update.succeeded()) {
                 mActivity.getTerminalView().setTextSize(fontSize());
-                mActivity.reportConfigError();
+                mActivity.reportConfigError(update.diagnostic());
             } else if (fontPreview != 0) {
                 fontEditBase = value;
                 commitFontSize();
@@ -222,10 +222,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         TermuxConfig config = TermuxConfig.get(mActivity);
         boolean previous = config.snapshot().get(ConfigKeys.SOFT_KEYBOARD);
         if (previous == enabled) return;
-        config.setAsync(ConfigKeys.SOFT_KEYBOARD, previous, enabled, success -> {
-            if (!success && !mActivity.isDestroyed()) {
+        config.setAsync(ConfigKeys.SOFT_KEYBOARD, previous, enabled, update -> {
+            if (!update.succeeded() && !mActivity.isDestroyed()) {
                 setSoftKeyboardState(false, true);
-                mActivity.reportConfigError();
+                mActivity.reportConfigError(update.diagnostic());
             }
         });
     }

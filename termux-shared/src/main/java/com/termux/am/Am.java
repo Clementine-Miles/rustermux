@@ -128,8 +128,7 @@ public class Am extends BaseCommand {
                 runToUri(Intent.URI_ANDROID_APP_SCHEME);
                 break;
             default:
-                showError("Error: unknown command '" + op + "'");
-                break;
+                throw new IllegalArgumentException("unknown command '" + op + "'");
         }
     }
 

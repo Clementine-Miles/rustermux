@@ -70,13 +70,14 @@ public class TermuxServiceTest {
 
     private static void reload(TermuxConfig config, String settings) throws Exception {
         Files.write(config.file().toPath(), ("version = 1\n" + settings).getBytes(StandardCharsets.UTF_8));
-        AtomicReference<Boolean> completed = new AtomicReference<>();
+        AtomicReference<TermuxConfig.Update> completed = new AtomicReference<>();
         config.reloadAsync(completed::set);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (completed.get() == null && System.nanoTime() < deadline) {
             shadowOf(Looper.getMainLooper()).idle();
             if (completed.get() == null) Thread.sleep(5);
         }
-        assertEquals(config.diagnostic(), Boolean.TRUE, completed.get());
+        assertTrue("Configuration reload did not complete", completed.get() != null);
+        assertTrue(completed.get().diagnostic(), completed.get().succeeded());
     }
 }

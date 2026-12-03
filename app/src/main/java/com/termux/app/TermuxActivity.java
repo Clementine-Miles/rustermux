@@ -242,8 +242,9 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         }
 
         mConfig = TermuxConfig.get(this);
-        mAppliedConfig = mConfig.snapshot();
-        mAppliedReloadGeneration = mConfig.reloadGeneration();
+        TermuxConfig.Update config = mConfig.state();
+        mAppliedConfig = config.snapshot();
+        mAppliedReloadGeneration = config.reloadGeneration();
         loadSessionShortcuts(configuration());
 
         super.onCreate(savedInstanceState);
@@ -539,8 +540,8 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     public void toggleExtraKeys() {
         boolean current = configuration().get(ConfigKeys.SHOW_EXTRA_KEYS);
-        mConfig.setAsync(ConfigKeys.SHOW_EXTRA_KEYS, current, !current, success -> {
-            if (!success && !isDestroyed()) reportConfigError();
+        mConfig.setAsync(ConfigKeys.SHOW_EXTRA_KEYS, current, !current, update -> {
+            if (!update.succeeded() && !isDestroyed()) reportConfigError(update.diagnostic());
         });
     }
 
@@ -1024,9 +1025,10 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private void applyConfiguration() {
-        TermuxConfig.Snapshot config = mConfig.snapshot();
+        TermuxConfig.Update update = mConfig.state();
+        TermuxConfig.Snapshot config = update.snapshot();
         TermuxConfig.Snapshot previous = mAppliedConfig;
-        long reloadGeneration = mConfig.reloadGeneration();
+        long reloadGeneration = update.reloadGeneration();
         boolean reloadAssets = reloadGeneration != mAppliedReloadGeneration;
         if (config == previous && !reloadAssets) return;
         mAppliedConfig = config;
@@ -1071,8 +1073,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         return false;
     }
 
-    public void reportConfigError() {
-        String diagnostic = TermuxConfig.get(this).diagnostic();
+    public void reportConfigError(String diagnostic) {
         if (diagnostic != null) {
             Logger.logError(LOG_TAG, diagnostic);
             showToast(diagnostic, true);

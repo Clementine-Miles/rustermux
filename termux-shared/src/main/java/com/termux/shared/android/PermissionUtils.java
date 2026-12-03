@@ -27,26 +27,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-public class PermissionUtils {
+public final class PermissionUtils {
+    private PermissionUtils() {}
 
     public static final int REQUEST_GRANT_STORAGE_PERMISSION = 1000;
 
-    public static final int REQUEST_DISABLE_BATTERY_OPTIMIZATIONS = 2000;
-    public static final int REQUEST_GRANT_DISPLAY_OVER_OTHER_APPS_PERMISSION = 2001;
-
     private static final String LOG_TAG = "PermissionUtils";
-
-
-    /**
-     * Check if app has been granted the required permission.
-     *
-     * @param context The context for operations.
-     * @param permission The {@link String} name for permission to check.
-     * @return Returns {@code true} if permission is granted, otherwise {@code false}.
-     */
-    public static boolean checkPermission(@NonNull Context context, @NonNull String permission) {
-        return checkPermissions(context, new String[]{permission});
-    }
 
     /**
      * Check if app has been granted the required permissions.
@@ -55,7 +41,7 @@ public class PermissionUtils {
      * @param permissions The {@link String[]} names for permissions to check.
      * @return Returns {@code true} if permissions are granted, otherwise {@code false}.
      */
-    public static boolean checkPermissions(@NonNull Context context, @NonNull String[] permissions) {
+    private static boolean checkPermissions(@NonNull Context context, @NonNull String[] permissions) {
         // checkSelfPermission may return true for permissions not even requested
         List<String> permissionsNotRequested = getPermissionsNotRequested(context, permissions);
         if (permissionsNotRequested.size() > 0) {
@@ -76,8 +62,6 @@ public class PermissionUtils {
         return true;
     }
 
-
-
     /**
      * Request user to grant required permissions to the app.
      *
@@ -87,7 +71,7 @@ public class PermissionUtils {
      *                    will fail silently and will log an exception.
      * @return Returns {@code true} if requesting the permission was successful, otherwise {@code false}.
      */
-    public static boolean requestPermission(@NonNull Context context, @NonNull String permission,
+    private static boolean requestPermission(@NonNull Context context, @NonNull String permission,
                                             int requestCode) {
         return requestPermissions(context, new String[]{permission}, requestCode);
     }
@@ -101,7 +85,7 @@ public class PermissionUtils {
      *                    will fail silently and will log an exception.
      * @return Returns {@code true} if requesting the permissions was successful, otherwise {@code false}.
      */
-    public static boolean requestPermissions(@NonNull Context context, @NonNull String[] permissions,
+    private static boolean requestPermissions(@NonNull Context context, @NonNull String[] permissions,
                                              int requestCode) {
         List<String> permissionsNotRequested = getPermissionsNotRequested(context, permissions);
         if (permissionsNotRequested.size() > 0) {
@@ -139,20 +123,6 @@ public class PermissionUtils {
         return true;
     }
 
-
-
-
-    /**
-     * Check if app has requested the required permission in the manifest.
-     *
-     * @param context The context for operations.
-     * @param permission The {@link String} name for permission to check.
-     * @return Returns {@code true} if permission has been requested, otherwise {@code false}.
-     */
-    public static boolean isPermissionRequested(@NonNull Context context, @NonNull String permission) {
-        return getPermissionsNotRequested(context, new String[]{permission}).size() == 0;
-    }
-
     /**
      * Check if app has requested the required permissions or not in the manifest.
      *
@@ -162,7 +132,7 @@ public class PermissionUtils {
      * size 0 if all permissions have been requested.
      */
     @NonNull
-    public static List<String> getPermissionsNotRequested(@NonNull Context context, @NonNull String[] permissions) {
+    private static List<String> getPermissionsNotRequested(@NonNull Context context, @NonNull String[] permissions) {
         List<String> permissionsNotRequested = new ArrayList<>();
         Collections.addAll(permissionsNotRequested, permissions);
 
@@ -184,9 +154,6 @@ public class PermissionUtils {
 
         return permissionsNotRequested;
     }
-
-
-
 
     /**
      * Request access for the shell's public-storage links. Android can still grant legacy
@@ -221,7 +188,7 @@ public class PermissionUtils {
      *                    result it required.
      * @return Returns the {@code error} if requesting the permission was not successful, otherwise {@code null}.
      */
-    public static Error requestManageStorageExternalPermission(@NonNull Context context, int requestCode) {
+    private static Error requestManageStorageExternalPermission(@NonNull Context context, int requestCode) {
         Logger.logInfo(LOG_TAG, "Requesting manage external storage permission");
 
         Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
@@ -253,49 +220,6 @@ public class PermissionUtils {
     }
 
     /**
-     * Check if {@link Manifest.permission#SYSTEM_ALERT_WINDOW} permission has been granted.
-     *
-     * @param context The context for operations.
-     * @return Returns {@code true} if permission is granted, otherwise {@code false}.
-     */
-    public static boolean checkDisplayOverOtherAppsPermission(@NonNull Context context) {
-        return Settings.canDrawOverlays(context);
-    }
-
-    /** Wrapper for {@link #requestDisplayOverOtherAppsPermission(Context, int)}. */
-    public static Error requestDisplayOverOtherAppsPermission(@NonNull Context context) {
-        return requestDisplayOverOtherAppsPermission(context, -1);
-    }
-
-    /**
-     * Request user to grant {@link Manifest.permission#SYSTEM_ALERT_WINDOW} permission to the app.
-     *
-     * @param context The context for operations, like an {@link Activity} or {@link Service} context.
-     *                It must be an instance of {@link Activity} if
-     *                result is required via the Activity#onActivityResult() callback and
-     *                {@code requestCode} is `>=0`.
-     * @param requestCode The request code to use while asking for permission. It must be `>=0` if
-     *                    result it required.
-     * @return Returns the {@code error} if requesting the permission was not successful, otherwise {@code null}.
-     */
-    public static Error requestDisplayOverOtherAppsPermission(@NonNull Context context, int requestCode) {
-        Logger.logInfo(LOG_TAG, "Requesting display over apps permission");
-
-        Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
-        intent.setData(Uri.parse("package:" + context.getPackageName()));
-
-        // Flag must not be passed for activity contexts, otherwise onActivityResult() will not be called with permission grant result.
-        // Flag must be passed for non-activity contexts like services, otherwise "Calling startActivity() from outside of an Activity context requires the FLAG_ACTIVITY_NEW_TASK flag" exception will be raised.
-        if (!(context instanceof Activity))
-            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
-        if (requestCode >=0)
-            return ActivityUtils.startActivityForResult(context, requestCode, intent);
-        else
-            return ActivityUtils.startActivity(context, intent);
-    }
-
-    /**
      * Check whether Android allows the app to display overlays.
      *
      * @param context The context for operations.
@@ -304,7 +228,7 @@ public class PermissionUtils {
      */
     public static boolean validateDisplayOverOtherAppsPermission(@NonNull Context context,
                                                                                  boolean logResults) {
-        if (!checkDisplayOverOtherAppsPermission(context)) {
+        if (!Settings.canDrawOverlays(context)) {
             if (logResults)
                 Logger.logWarn(LOG_TAG, context.getPackageName() + " does not have Display over other apps (SYSTEM_ALERT_WINDOW) permission");
             return false;
@@ -315,10 +239,6 @@ public class PermissionUtils {
         }
     }
 
-
-
-
-
     /**
      * Check if {@link Manifest.permission#REQUEST_IGNORE_BATTERY_OPTIMIZATIONS} permission has been
      * granted.
@@ -327,43 +247,17 @@ public class PermissionUtils {
      * @return Returns {@code true} if permission is granted, otherwise {@code false}.
      */
     public static boolean checkIfBatteryOptimizationsDisabled(@NonNull Context context) {
-        PowerManager powerManager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        PowerManager powerManager = context.getSystemService(PowerManager.class);
         return powerManager.isIgnoringBatteryOptimizations(context.getPackageName());
     }
 
-    /** Wrapper for {@link #requestDisableBatteryOptimizations(Context, int)}. */
-    public static Error requestDisableBatteryOptimizations(@NonNull Context context) {
-        return requestDisableBatteryOptimizations(context, -1);
-    }
-
-    /**
-     * Request user to grant {@link Manifest.permission#REQUEST_IGNORE_BATTERY_OPTIMIZATIONS}
-     * permission to the app.
-     *
-     * @param context The context for operations, like an {@link Activity} or {@link Service} context.
-     *                It must be an instance of {@link Activity} if
-     *                result is required via the Activity#onActivityResult() callback and
-     *                {@code requestCode} is `>=0`.
-     * @param requestCode The request code to use while asking for permission. It must be `>=0` if
-     *                    result it required.
-     * @return Returns the {@code error} if requesting the permission was not successful, otherwise {@code null}.
-     */
+    /** Ask Android to let the foreground service retain its user-requested wake lock. */
     @SuppressLint("BatteryLife")
-    public static Error requestDisableBatteryOptimizations(@NonNull Context context, int requestCode) {
+    public static void requestDisableBatteryOptimizations(@NonNull Context context) {
         Logger.logInfo(LOG_TAG, "Requesting to disable battery optimizations");
-
-        Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-        intent.setData(Uri.parse("package:" + context.getPackageName()));
-
-        // Flag must not be passed for activity contexts, otherwise onActivityResult() will not be called with permission grant result.
-        // Flag must be passed for non-activity contexts like services, otherwise "Calling startActivity() from outside of an Activity context requires the FLAG_ACTIVITY_NEW_TASK flag" exception will be raised.
-        if (!(context instanceof Activity))
-            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
-        if (requestCode >=0)
-            return ActivityUtils.startActivityForResult(context, requestCode, intent);
-        else
-            return ActivityUtils.startActivity(context, intent);
+        Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:" + context.getPackageName()));
+        if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ActivityUtils.startActivity(context, intent);
     }
-
 }

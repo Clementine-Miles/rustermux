@@ -110,9 +110,9 @@ public class TermuxApplication extends Application {
             return;
         }
         reloadRunning = true;
-        config.reloadAsync(success -> {
+        config.reloadAsync(update -> {
             reloadRunning = false;
-            String diagnostic = config.diagnostic();
+            String diagnostic = update.diagnostic();
             if (diagnostic != null) Logger.logErrorAndShowToast(context, LOG_TAG, diagnostic);
             if (reloadAgain) {
                 reloadAgain = false;

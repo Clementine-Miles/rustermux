@@ -23,11 +23,10 @@ public class LocalServerSocket implements Closeable {
     /** The {@link LocalSocketRunConfig} containing run config for the {@link LocalServerSocket}. */
     @NonNull protected final LocalSocketRunConfig mLocalSocketRunConfig;
 
-    /** The {@link ILocalSocketManager} client for the {@link LocalSocketManager}. */
-    @NonNull protected final ILocalSocketManager mLocalSocketManagerClient;
+    private static final int BACKLOG = 50;
 
-    /** The {@link ClientSocketListener} {@link Thread} for the {@link LocalServerSocket}. */
-    @NonNull protected final Thread mClientSocketListener;
+    /** Published by start, invalidated by close, and physically closed by the listener. */
+    private volatile int listeningDescriptor = -1;
 
     /**
      * The required permissions for server socket file parent directory.
@@ -44,12 +43,11 @@ public class LocalServerSocket implements Closeable {
     protected LocalServerSocket(@NonNull LocalSocketManager localSocketManager) {
         mLocalSocketManager = localSocketManager;
         mLocalSocketRunConfig = localSocketManager.getLocalSocketRunConfig();
-        mLocalSocketManagerClient = mLocalSocketRunConfig.getLocalSocketManagerClient();
-        mClientSocketListener = new Thread(new ClientSocketListener());
     }
 
     /** Start server by creating server socket. */
     public synchronized Error start() {
+        if (isListening()) return null;
         Logger.logDebug(LOG_TAG, "start");
 
         String path = mLocalSocketRunConfig.getPath();
@@ -63,13 +61,8 @@ public class LocalServerSocket implements Closeable {
         // On Linux, sun_path is 108 bytes (UNIX_PATH_MAX) in size, so do an early check here to
         // prevent useless parent directory creation since createServerSocket() call will fail since
         // there is a native check as well.
-        if (path.getBytes(StandardCharsets.UTF_8).length > 108) {
+        if (path.getBytes(StandardCharsets.UTF_8).length >= 108) {
             return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_TOO_LONG.getError(mLocalSocketRunConfig.getTitle(), path);
-        }
-
-        int backlog = mLocalSocketRunConfig.getBacklog();
-        if (backlog <= 0) {
-            return LocalSocketErrno.ERRNO_SERVER_SOCKET_BACKLOG_INVALID.getError(mLocalSocketRunConfig.getTitle(), backlog);
         }
 
         Error error;
@@ -98,7 +91,7 @@ public class LocalServerSocket implements Closeable {
 
         // Create the server socket
         JniResult result = LocalSocketManager.createServerSocket(mLocalSocketRunConfig.getLogTitle() + " (server)",
-            path.getBytes(StandardCharsets.UTF_8), backlog);
+            path.getBytes(StandardCharsets.UTF_8), BACKLOG);
         if (result == null || result.retval != 0) {
             return LocalSocketErrno.ERRNO_CREATE_SERVER_SOCKET_FAILED.getError(JniResult.asIOException("create server socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result));
         }
@@ -108,73 +101,57 @@ public class LocalServerSocket implements Closeable {
             return LocalSocketErrno.ERRNO_SERVER_SOCKET_FD_INVALID.getError(fd, mLocalSocketRunConfig.getTitle());
         }
 
-        // Update fd to signify that server socket has been created successfully
-        mLocalSocketRunConfig.setFD(fd);
-
-        mClientSocketListener.setUncaughtExceptionHandler(mLocalSocketManager.getLocalSocketManagerClientThreadUEH());
-
+        listeningDescriptor = fd;
         try {
-            // Start listening to server clients
-            mClientSocketListener.start();
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "mClientSocketListener start failed", e);
+            Thread listener = new Thread(() -> listen(fd), "activity-manager-socket");
+            listener.setUncaughtExceptionHandler(mLocalSocketManager.getLocalSocketManagerClientThreadUEH());
+            listener.start();
+        } catch (RuntimeException failure) {
+            releaseListener(fd);
+            Error cleanup = deleteServerSocketFile();
+            if (cleanup != null) Logger.logError(LOG_TAG, cleanup.getErrorLogString());
+            return LocalSocketErrno.ERRNO_CLIENT_SOCKET_LISTENER_FAILED_WITH_EXCEPTION.getError(
+                failure, mLocalSocketRunConfig.getTitle(), failure.getMessage());
         }
-
         return null;
     }
 
-    /** Stop server. */
-    public synchronized Error stop() {
-        Logger.logDebug(LOG_TAG, "stop");
-
-        try {
-            // Stop the LocalClientSocket listener.
-            mClientSocketListener.interrupt();
-        } catch (Exception ignored) {}
-
-        Error error = closeServerSocket(false);
-        if (error != null)
-            return error;
-
-        return deleteServerSocketFile();
+    boolean isListening() {
+        return listeningDescriptor >= 0;
     }
 
-    /** Close server socket. */
-    public synchronized Error closeServerSocket(boolean logErrorMessage) {
-        Logger.logDebug(LOG_TAG, "closeServerSocket");
-
+    /** Stop listening and remove the owned filesystem entry. */
+    public synchronized Error stop() {
+        Error stopFailure = null;
         try {
             close();
-        } catch (IOException e) {
-            Error error = LocalSocketErrno.ERRNO_CLOSE_SERVER_SOCKET_FAILED_WITH_EXCEPTION.getError(e, mLocalSocketRunConfig.getTitle(), e.getMessage());
-            if (logErrorMessage)
-                Logger.logErrorExtended(LOG_TAG, error.getErrorLogString());
-            return error;
+        } catch (IOException failure) {
+            stopFailure = LocalSocketErrno.ERRNO_CLOSE_SERVER_SOCKET_FAILED_WITH_EXCEPTION.getError(
+                failure, mLocalSocketRunConfig.getTitle(), failure.getMessage());
         }
-
-        return null;
+        Error cleanup = deleteServerSocketFile();
+        return stopFailure == null ? cleanup : stopFailure;
     }
 
-    /** Implementation for {@link Closeable#close()} to close server socket. */
     @Override
     public synchronized void close() throws IOException {
-        Logger.logDebug(LOG_TAG, "close");
+        int fd = listeningDescriptor;
+        if (fd < 0) return;
+        listeningDescriptor = -1;
+        JniResult result = LocalSocketManager.stopAccepting(mLocalSocketRunConfig.getLogTitle(), fd);
+        if (result == null || result.retval != 0) throw JniResult.asIOException("stop accepting on socket", result);
+    }
 
-        int fd = mLocalSocketRunConfig.getFD();
-
-        if (fd >= 0) {
-            JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle() + " (server)", fd);
-            if (result == null || result.retval != 0) {
-                throw JniResult.asIOException("close socket", result);
-            }
-            // Update fd to signify that server socket has been closed
-            mLocalSocketRunConfig.setFD(-1);
+    private synchronized void releaseListener(int fd) {
+        if (listeningDescriptor == fd) listeningDescriptor = -1;
+        JniResult result = LocalSocketManager.closeSocket(mLocalSocketRunConfig.getLogTitle(), fd);
+        if (result == null || result.retval != 0) {
+            Logger.logError(LOG_TAG, JniResult.asIOException("close listening descriptor", result).getMessage());
         }
     }
 
     /**
-     * Delete server socket file if not an abstract namespace socket. This will cause any existing
-     * running server to stop.
+     * Unlink a filesystem socket; listener shutdown is a separate operation.
      */
     private Error deleteServerSocketFile() {
         if (!mLocalSocketRunConfig.isAbstractNamespaceSocket())
@@ -184,120 +161,90 @@ public class LocalServerSocket implements Closeable {
     }
 
     /** Listen and accept new {@link LocalClientSocket}. */
-    public LocalClientSocket accept() {
+    private LocalClientSocket accept(int fd) {
         Logger.logVerbose(LOG_TAG, "accept");
 
-        int clientFD;
-        while (true) {
-            // If server socket closed
-            int fd = mLocalSocketRunConfig.getFD();
-            if (fd < 0) {
+        while (listeningDescriptor == fd) {
+            JniResult result = LocalSocketManager.accept(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
+            if (result == null || result.retval != 0) {
+                if (listeningDescriptor == fd) {
+                    mLocalSocketManager.onError(LocalSocketErrno.ERRNO_ACCEPT_CLIENT_SOCKET_FAILED.getError(
+                        JniResult.asIOException("accept client socket failed", result),
+                        mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
+                }
                 return null;
             }
 
-            JniResult result = LocalSocketManager.accept(mLocalSocketRunConfig.getLogTitle() + " (client)", fd);
-            if (result == null || result.retval != 0) {
-                mLocalSocketManager.onError(
-                    LocalSocketErrno.ERRNO_ACCEPT_CLIENT_SOCKET_FAILED.getError(JniResult.asIOException("accept client socket failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
-                continue;
-            }
-
-            clientFD = result.intData;
+            int clientFD = result.intData;
             if (clientFD < 0) {
                 mLocalSocketManager.onError(
                     LocalSocketErrno.ERRNO_CLIENT_SOCKET_FD_INVALID.getError(clientFD, mLocalSocketRunConfig.getTitle()));
                 continue;
             }
 
-            PeerCred peerCred = new PeerCred();
-            result = LocalSocketManager.getPeerCred(mLocalSocketRunConfig.getLogTitle() + " (client)", clientFD, peerCred);
-            if (result == null || result.retval != 0) {
-                mLocalSocketManager.onError(
-                    LocalSocketErrno.ERRNO_GET_CLIENT_SOCKET_PEER_UID_FAILED.getError(JniResult.asIOException("get client socket peer uid failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
-                LocalClientSocket.closeClientSocket(mLocalSocketManager, clientFD);
-                continue;
-            }
-
-            int peerUid = peerCred.uid;
-            if (peerUid < 0) {
-                mLocalSocketManager.onError(
-                    LocalSocketErrno.ERRNO_CLIENT_SOCKET_PEER_UID_INVALID.getError(peerUid, mLocalSocketRunConfig.getTitle()));
-                LocalClientSocket.closeClientSocket(mLocalSocketManager, clientFD);
-                continue;
-            }
-
-            LocalClientSocket clientSocket =  new LocalClientSocket(mLocalSocketManager, clientFD, peerCred);
-            Logger.logVerbose(LOG_TAG, "Client socket accept for \"" + mLocalSocketRunConfig.getTitle() + "\" server\n" + clientSocket.getLogString());
-
-            // Only allow connection if the peer has the same uid as server app's user id or root user id
-            if (peerUid != mLocalSocketManager.getContext().getApplicationInfo().uid && peerUid != 0) {
-                mLocalSocketManager.onDisallowedClientConnected(clientSocket,
-                    LocalSocketErrno.ERRNO_CLIENT_SOCKET_PEER_UID_DISALLOWED.getError(clientSocket.getPeerCred().getMinimalString(),
-                        mLocalSocketManager.getLocalSocketRunConfig().getTitle()));
-                clientSocket.closeClientSocket(true);
-                continue;
-            }
-
-            return clientSocket;
-        }
-    }
-
-
-
-
-    /** The {@link LocalClientSocket} listener {@link java.lang.Runnable} for {@link LocalServerSocket}. */
-    protected class ClientSocketListener implements Runnable {
-
-        @Override
-        public void run() {
+            boolean transferred = false;
             try {
-                Logger.logVerbose(LOG_TAG, "ClientSocketListener start");
-
-                while (!Thread.currentThread().isInterrupted()) {
-                    LocalClientSocket clientSocket = null;
-                    try {
-                        // Listen for new client socket connections
-                        clientSocket = null;
-                        clientSocket = accept();
-                        // If server socket is closed, then stop listener thread.
-                        if (clientSocket == null)
-                            break;
-
-                        Error error;
-
-                        error = clientSocket.setReadTimeout();
-                        if (error != null) {
-                            mLocalSocketManager.onError(clientSocket, error);
-                            clientSocket.closeClientSocket(true);
-                            continue;
-                        }
-
-                        error = clientSocket.setWriteTimeout();
-                        if (error != null) {
-                            mLocalSocketManager.onError(clientSocket, error);
-                            clientSocket.closeClientSocket(true);
-                            continue;
-                        }
-
-                        // Start new thread for client logic and pass control to ILocalSocketManager implementation
-                        mLocalSocketManager.onClientAccepted(clientSocket);
-                    } catch (RuntimeException t) {
-                        mLocalSocketManager.onError(clientSocket,
-                            LocalSocketErrno.ERRNO_CLIENT_SOCKET_LISTENER_FAILED_WITH_EXCEPTION.getError(t, mLocalSocketRunConfig.getTitle(), t.getMessage()));
-                        if (clientSocket != null)
-                            clientSocket.closeClientSocket(true);
-                    }
+                if (listeningDescriptor != fd) return null;
+                PeerCred peerCred = new PeerCred();
+                result = LocalSocketManager.getPeerCred(mLocalSocketRunConfig.getLogTitle() + " (client)", clientFD, peerCred);
+                if (result == null || result.retval != 0) {
+                    mLocalSocketManager.onError(
+                        LocalSocketErrno.ERRNO_GET_CLIENT_SOCKET_PEER_UID_FAILED.getError(JniResult.asIOException("get client socket peer uid failed", result), mLocalSocketRunConfig.getTitle(), JniResult.getErrorString(result)));
+                    continue;
                 }
-            } catch (Exception ignored) {
+
+                int peerUid = peerCred.uid;
+                if (peerUid < 0) {
+                    mLocalSocketManager.onError(
+                        LocalSocketErrno.ERRNO_CLIENT_SOCKET_PEER_UID_INVALID.getError(peerUid, mLocalSocketRunConfig.getTitle()));
+                    continue;
+                }
+
+                LocalClientSocket clientSocket = new LocalClientSocket(mLocalSocketManager, clientFD, peerCred);
+                Logger.logVerbose(LOG_TAG, "Client socket accept for \"" + mLocalSocketRunConfig.getTitle() + "\" server\n" + clientSocket.getLogString());
+
+                // Only allow connection if the peer has the same uid as server app's user id or root user id
+                if (peerUid != mLocalSocketManager.getContext().getApplicationInfo().uid && peerUid != 0) {
+                    mLocalSocketManager.onDisallowedClientConnected(clientSocket,
+                        LocalSocketErrno.ERRNO_CLIENT_SOCKET_PEER_UID_DISALLOWED.getError(clientSocket.getPeerCred().getMinimalString(),
+                            mLocalSocketManager.getLocalSocketRunConfig().getTitle()));
+                    continue;
+                }
+
+                transferred = true;
+                return clientSocket;
             } finally {
-                try {
-                    close();
-                } catch (Exception ignored) {}
+                if (!transferred) LocalClientSocket.closeClientSocket(mLocalSocketManager, clientFD);
             }
-
-            Logger.logVerbose(LOG_TAG, "ClientSocketListener end");
         }
-
+        return null;
     }
 
+    private void listen(int fd) {
+        try {
+            while (listeningDescriptor == fd) {
+                LocalClientSocket client = accept(fd);
+                if (client == null) return;
+
+                boolean transferred = false;
+                try {
+                    Error error = client.configureTimeouts();
+                    if (error == null) {
+                        mLocalSocketManager.onClientAccepted(client);
+                        transferred = true;
+                    } else {
+                        mLocalSocketManager.onError(client, error);
+                    }
+                } catch (RuntimeException failure) {
+                    mLocalSocketManager.onError(client,
+                        LocalSocketErrno.ERRNO_CLIENT_SOCKET_LISTENER_FAILED_WITH_EXCEPTION.getError(
+                            failure, mLocalSocketRunConfig.getTitle(), failure.getMessage()));
+                } finally {
+                    if (!transferred) client.closeClientSocket();
+                }
+            }
+        } finally {
+            releaseListener(fd);
+        }
+    }
 }

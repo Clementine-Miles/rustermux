@@ -80,10 +80,10 @@ public final class TerminalAppearance {
             .setTitle(setting.title)
             .setSingleChoiceItems(titles, selectedIndex, (dialog, which) -> {
                 dialog.dismiss();
-                config.setAsync(setting.key, selected, setting.options[which].value, success -> {
+                config.setAsync(setting.key, selected, setting.options[which].value, update -> {
                     if (context instanceof Activity && ((Activity) context).isDestroyed()) return;
-                    if (success) onSelection.run();
-                    else Toast.makeText(context, config.diagnostic(), Toast.LENGTH_LONG).show();
+                    if (update.succeeded()) onSelection.run();
+                    else Toast.makeText(context, update.diagnostic(), Toast.LENGTH_LONG).show();
                 });
             })
             .setNegativeButton(android.R.string.cancel, null)

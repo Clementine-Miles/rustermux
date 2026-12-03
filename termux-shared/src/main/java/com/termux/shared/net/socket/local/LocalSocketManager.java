@@ -45,10 +45,6 @@ public class LocalSocketManager {
     /** The {@link Thread.UncaughtExceptionHandler} used for client thread started by {@link LocalSocketManager}. */
     @NonNull protected final Thread.UncaughtExceptionHandler mLocalSocketManagerClientThreadUEH;
 
-    /** Whether the {@link LocalServerSocket} managed by {@link LocalSocketManager} in running or not. */
-    protected boolean mIsRunning;
-
-
     /**
      * Create an new instance of {@link LocalSocketManager}.
      *
@@ -61,7 +57,6 @@ public class LocalSocketManager {
         mServerSocket = new LocalServerSocket(this);
         mLocalSocketManagerClient = mLocalSocketRunConfig.getLocalSocketManagerClient();
         mLocalSocketManagerClientThreadUEH = getLocalSocketManagerClientThreadUEHOrDefault();
-        mIsRunning = false;
     }
 
     /**
@@ -82,18 +77,15 @@ public class LocalSocketManager {
             }
         }
 
-        Error failure = mServerSocket.start();
-        mIsRunning = failure == null;
-        return failure;
+        return mServerSocket.start();
     }
 
     /**
      * Stop the {@link LocalServerSocket} and stop listening for new {@link LocalClientSocket}.
      */
     public synchronized Error stop() {
-        if (mIsRunning) {
+        if (isRunning()) {
             Logger.logDebugExtended(LOG_TAG, "stop\n" + mLocalSocketRunConfig);
-            mIsRunning = false;
             return mServerSocket.stop();
         }
         return null;
@@ -149,57 +141,22 @@ public class LocalSocketManager {
         return acceptNative(serverTitle, fd);
     }
 
-    /**
-     * Attempts to read up to data buffer length bytes from file descriptor fd into the data buffer.
-     * On success, the number of bytes read is returned (zero indicates end of file).
-     * It is not an error if bytes read is smaller than the number of bytes requested; this may happen
-     * for example because fewer bytes are actually available right now (maybe because we were close
-     * to end-of-file, or because we are reading from a pipe), or because read() was interrupted by
-     * a signal. On error, the {@link JniResult#errno} and {@link JniResult#errmsg} will be set.
-     *
-     * If while reading the deadline elapses but all the data has not been read, the call will fail.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @param data The data buffer to read bytes into.
-     * @param deadline The deadline milliseconds since epoch.
-     * @return Returns the {@link JniResult}. If reading was successful, then {@link JniResult#retval}
-     * will be 0 and {@link JniResult#intData} will contain the bytes read.
-     */
+    /** Cancel a blocking accept. The listener remains responsible for closing the descriptor. */
     @Nullable
-    public static JniResult read(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline) {
-        return readNative(serverTitle, fd, data, deadline);
+    static JniResult stopAccepting(@NonNull String serverTitle, int fd) {
+        return stopAcceptingNative(serverTitle, fd);
     }
 
-    /**
-     * Attempts to send data buffer to the file descriptor. On error, the {@link JniResult#errno} and
-     * {@link JniResult#errmsg} will be set.
-     *
-     * If while sending the deadline elapses but all the data has not been sent, the call will fail.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @param data The data buffer containing bytes to send.
-     * @param deadline The deadline milliseconds since epoch.
-     * @return Returns the {@link JniResult}. If sending was successful, then {@link JniResult#retval}
-     * will be 0.
-     */
+    /** Read one chunk, returning zero bytes on EOF. */
     @Nullable
-    public static JniResult send(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline) {
-        return sendNative(serverTitle, fd, data, deadline);
+    static JniResult read(@NonNull String serverTitle, int fd, @NonNull byte[] data) {
+        return readNative(serverTitle, fd, data);
     }
 
-    /**
-     * Gets the number of bytes available to read on the socket.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @return Returns the {@link JniResult}. If checking availability was successful, then
-     * {@link JniResult#retval} will be 0 and {@link JniResult#intData} will contain the bytes available.
-     */
+    /** Send the entire reply, or fail with the socket error. */
     @Nullable
-    public static JniResult available(@NonNull String serverTitle, int fd) {
-        return availableNative(serverTitle, fd);
+    static JniResult send(@NonNull String serverTitle, int fd, @NonNull byte[] data) {
+        return sendNative(serverTitle, fd, data);
     }
 
     /**
@@ -251,33 +208,27 @@ public class LocalSocketManager {
         onError(null, error);
     }
 
-    /** Wrapper to call {@link ILocalSocketManager#onError(LocalSocketManager, LocalClientSocket, Error)} in a new thread. */
+    /** Reports socket failures. The bridge's callback only logs. */
     public void onError(@Nullable LocalClientSocket clientSocket, @NonNull Error error) {
-        startLocalSocketManagerClientThread(() ->
-            mLocalSocketManagerClient.onError(this, clientSocket, error));
+        mLocalSocketManagerClient.onError(this, clientSocket, error);
     }
 
-    /** Wrapper to call {@link ILocalSocketManager#onDisallowedClientConnected(LocalSocketManager, LocalClientSocket, Error)} in a new thread. */
+    /** Reports a rejected peer before the listener closes its socket. */
     public void onDisallowedClientConnected(@NonNull LocalClientSocket clientSocket, @NonNull Error error) {
-        startLocalSocketManagerClientThread(() ->
-            mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error));
+        mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error);
     }
 
-    /** Wrapper to call {@link ILocalSocketManager#onClientAccepted(LocalSocketManager, LocalClientSocket)} in a new thread. */
+    /** Transfers descriptor ownership to the worker after a successful thread start. */
     public void onClientAccepted(@NonNull LocalClientSocket clientSocket) {
-        startLocalSocketManagerClientThread(() ->
-            mLocalSocketManagerClient.onClientAccepted(this, clientSocket));
-    }
-
-    /** All client accept logic must be run on separate threads so that incoming client acceptance is not blocked. */
-    public void startLocalSocketManagerClientThread(@NonNull Runnable runnable) {
-        Thread thread = new Thread(runnable);
+        Thread thread = new Thread(() -> {
+            try {
+                mLocalSocketManagerClient.onClientAccepted(this, clientSocket);
+            } finally {
+                clientSocket.closeClientSocket();
+            }
+        }, "activity-manager-client");
         thread.setUncaughtExceptionHandler(getLocalSocketManagerClientThreadUEH());
-        try {
-            thread.start();
-        } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "LocalSocketManagerClientThread start failed", e);
-        }
+        thread.start();
     }
 
 
@@ -321,9 +272,8 @@ public class LocalSocketManager {
         return uncaughtExceptionHandler;
     }
 
-    /** Get {@link #mIsRunning}. */
     public boolean isRunning() {
-        return mIsRunning;
+        return mServerSocket.isListening();
     }
 
 
@@ -354,11 +304,11 @@ public class LocalSocketManager {
 
     @Nullable private static native JniResult acceptNative(@NonNull String serverTitle, int fd);
 
-    @Nullable private static native JniResult readNative(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline);
+    @Nullable private static native JniResult readNative(@NonNull String serverTitle, int fd, @NonNull byte[] data);
 
-    @Nullable private static native JniResult sendNative(@NonNull String serverTitle, int fd, @NonNull byte[] data, long deadline);
+    @Nullable private static native JniResult sendNative(@NonNull String serverTitle, int fd, @NonNull byte[] data);
 
-    @Nullable private static native JniResult availableNative(@NonNull String serverTitle, int fd);
+    @Nullable private static native JniResult stopAcceptingNative(@NonNull String serverTitle, int fd);
 
     private static native JniResult setSocketReadTimeoutNative(@NonNull String serverTitle, int fd, int timeout);
 

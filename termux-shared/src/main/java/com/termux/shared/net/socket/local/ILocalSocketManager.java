@@ -25,7 +25,7 @@ public interface ILocalSocketManager {
     /**
      * This is called if any error is raised by {@link LocalSocketManager}, {@link LocalServerSocket}
      * or {@link LocalClientSocket}. The server will automatically close the client socket
-     * with a call to {@link LocalClientSocket#closeClientSocket(boolean)} if the error occurred due
+     * with a call to {@link LocalClientSocket#closeClientSocket()} if the error occurred due
      * to the client.
      *
      * The {@link LocalClientSocket#getPeerCred()} can be used to get the {@link PeerCred} object
@@ -42,7 +42,7 @@ public interface ILocalSocketManager {
     /**
      * This is called if a {@link LocalServerSocket} connects to the server which **does not** have
      * the server app's user id or root user id. The server will automatically close the client socket
-     * with a call to {@link LocalClientSocket#closeClientSocket(boolean)}.
+     * with a call to {@link LocalClientSocket#closeClientSocket()}.
      *
      * The {@link LocalClientSocket#getPeerCred()} can be used to get the {@link PeerCred} object
      * containing info for the connected client/peer.
@@ -56,9 +56,8 @@ public interface ILocalSocketManager {
 
     /**
      * This is called if a {@link LocalServerSocket} connects to the server which has the
-     * the server app's user id or root user id. It is the responsibility of the interface
-     * implementation to close the client socket with a call to
-     * {@link LocalClientSocket#closeClientSocket(boolean)} once its done processing.
+     * the server app's user id or root user id. The accepted-connection worker closes the socket
+     * when this callback returns or throws.
      *
      * The {@link LocalClientSocket#getPeerCred()} can be used to get the {@link PeerCred} object
      * containing info for the connected client/peer.

@@ -16,12 +16,14 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.net.socket.local.ILocalSocketManager;
 import com.termux.shared.net.socket.local.LocalClientSocket;
 import com.termux.shared.net.socket.local.LocalServerSocket;
+import com.termux.shared.net.socket.local.LocalSocketErrno;
 import com.termux.shared.net.socket.local.LocalSocketManager;
 import com.termux.shared.net.socket.local.LocalSocketManagerClientBase;
 import com.termux.shared.net.socket.local.LocalSocketRunConfig;
 import com.termux.shared.shell.ArgumentTokenizer;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -36,7 +38,7 @@ import java.util.List;
  *
  * The client must send the am command as a string without the initial "am" arg on its output stream
  * and then wait for the result on its input stream. The result of the execution or error is sent
- * back in the format `exit_code\0stdout\0stderr\0` where `\0` represents a null character.
+ * back in the format `exit_code\0stdout\0stderr`, followed by connection close.
  * Check termux/termux-am-socket for implementation of a native c client.
  *
  * Usage:
@@ -80,24 +82,20 @@ public class AmSocketServer {
 
     public static void processAmClient(@NonNull LocalSocketManager localSocketManager,
                                        @NonNull LocalClientSocket clientSocket) {
-        Error error;
-
-        // Read amCommandString client sent and close input stream
-        StringBuilder data = new StringBuilder();
-        error = clientSocket.readDataOnInputStream(data, true);
-        if (error != null) {
-            sendResultToClient(localSocketManager, clientSocket, 1, null, error.toString());
+        String amCommandString;
+        try {
+            amCommandString = clientSocket.readRequest();
+        } catch (IOException failure) {
+            sendResultToClient(localSocketManager, clientSocket, 1, null, failure.getMessage());
             return;
         }
-
-        String amCommandString = data.toString();
 
         Logger.logVerbose(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
             "\nam command: `" + amCommandString + "`");
 
         // Parse am command string and convert it to a list of arguments
         List<String> amCommandList = new ArrayList<>();
-        error = parseAmCommand(amCommandString, amCommandList);
+        Error error = parseAmCommand(amCommandString, amCommandList);
         if (error != null) {
             sendResultToClient(localSocketManager, clientSocket, 1, null, error.toString());
             return;
@@ -111,14 +109,9 @@ public class AmSocketServer {
         // Run am command and send its result to the client
         StringBuilder stdout = new StringBuilder();
         StringBuilder stderr = new StringBuilder();
-        error = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,
+        int status = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,
             amSocketServerRunConfig.shouldCheckDisplayOverAppsPermission());
-        if (error != null) {
-            sendResultToClient(localSocketManager, clientSocket, 1, stdout.toString(),
-                !stderr.toString().isEmpty() ? stderr + "\n\n" + error : error.toString());
-        }
-
-        sendResultToClient(localSocketManager, clientSocket, 0, stdout.toString(), stderr.toString());
+        sendResultToClient(localSocketManager, clientSocket, status, stdout.toString(), stderr.toString());
     }
 
     /**
@@ -141,10 +134,11 @@ public class AmSocketServer {
         result.append('\0');
         result.append(stderr != null ? stderr : "");
 
-        // Send result to client and close output stream
-        Error error = clientSocket.sendDataToOutputStream(result.toString(), true);
-        if (error != null) {
-            localSocketManager.onError(clientSocket, error);
+        try {
+            clientSocket.writeReply(result.toString());
+        } catch (IOException failure) {
+            localSocketManager.onError(clientSocket, LocalSocketErrno.ERRNO_SEND_DATA_TO_CLIENT_SOCKET_FAILED.getError(
+                failure, localSocketManager.getLocalSocketRunConfig().getTitle(), failure.getMessage()));
         }
     }
 
@@ -202,16 +196,16 @@ public class AmSocketServer {
      * @param checkDisplayOverAppsPermission Check if {@link Manifest.permission#SYSTEM_ALERT_WINDOW}
      *                                       has been granted if running on Android `>= 10` and
      *                                       starting activity or service.
-     * @return Returns the {@code error} if am command failed, otherwise {@code null}.
+     * @return The command's exit status.
      */
-    public static Error runAmCommand(@NonNull Context context,
+    private static int runAmCommand(@NonNull Context context,
                                      String[] amCommandArray,
                                      @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
                                      boolean checkDisplayOverAppsPermission) {
         try (ByteArrayOutputStream stdoutByteStream = new ByteArrayOutputStream();
-             PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream);
+             PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream, false, StandardCharsets.UTF_8);
              ByteArrayOutputStream stderrByteStream = new ByteArrayOutputStream();
-             PrintStream stderrPrintStream = new PrintStream(stderrByteStream)) {
+             PrintStream stderrPrintStream = new PrintStream(stderrByteStream, false, StandardCharsets.UTF_8)) {
 
             if (checkDisplayOverAppsPermission && amCommandArray.length >= 1 &&
                 (amCommandArray[0].equals("start") || amCommandArray[0].equals("startservice")) &&
@@ -220,20 +214,22 @@ public class AmSocketServer {
                     PackageUtils.getAppNameForPackage(context)));
             }
 
-            new Am(stdoutPrintStream, stderrPrintStream, (Application) context.getApplicationContext()).run(amCommandArray);
+            int status = new Am(stdoutPrintStream, stderrPrintStream,
+                (Application) context.getApplicationContext()).run(amCommandArray);
 
             // Set stdout to value set by am command in stdoutPrintStream
             stdoutPrintStream.flush();
-            stdout.append(stdoutByteStream.toString(StandardCharsets.UTF_8.name()));
+            stdout.append(stdoutByteStream.toString(StandardCharsets.UTF_8));
 
             // Set stderr to value set by am command in stderrPrintStream
             stderrPrintStream.flush();
-            stderr.append(stderrByteStream.toString(StandardCharsets.UTF_8.name()));
+            stderr.append(stderrByteStream.toString(StandardCharsets.UTF_8));
+            return status;
         } catch (Exception e) {
-            return AmSocketServerErrno.ERRNO_RUN_AM_COMMAND_FAILED_WITH_EXCEPTION.getError(e, Arrays.toString(amCommandArray), e.getMessage());
+            stderr.append(AmSocketServerErrno.ERRNO_RUN_AM_COMMAND_FAILED_WITH_EXCEPTION.getError(
+                e, Arrays.toString(amCommandArray), e.getMessage()));
+            return 1;
         }
-
-        return null;
     }
 
 
@@ -247,7 +243,6 @@ public class AmSocketServer {
         public void onClientAccepted(@NonNull LocalSocketManager localSocketManager,
                                      @NonNull LocalClientSocket clientSocket) {
             AmSocketServer.processAmClient(localSocketManager, clientSocket);
-            super.onClientAccepted(localSocketManager, clientSocket);
         }
 
     }

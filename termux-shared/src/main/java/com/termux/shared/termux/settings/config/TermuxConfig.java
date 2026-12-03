@@ -35,9 +35,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -54,15 +55,13 @@ public final class TermuxConfig {
     private final String bundledWarning;
     private final Supplier<LegacySettings> migration;
     private final Snapshot defaults;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(task ->
-        new Thread(task, "configuration-io"));
+    private final Executor worker;
+    private final Executor dispatcher;
     private final List<Runnable> observers = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Publication> published;
 
     private boolean hasLoadedSavedConfig;
-    private boolean migrationPerformed;
-    private volatile Snapshot current;
-    private volatile String diagnostic;
-    private volatile long reloadGeneration;
+    private Publication latestIo;
 
     public static synchronized TermuxConfig get(Context context) {
         if (instance == null) {
@@ -77,7 +76,10 @@ public final class TermuxConfig {
                 // Static safe values keep the app usable if the bundled asset cannot be read.
             }
             Path lastGood = app.getNoBackupFilesDir().toPath().resolve("rustermux-last-good.toml");
-            instance = new TermuxConfig(home, bundled, () -> LegacySettings.read(home, preferences.getAll()), lastGood);
+            Handler main = new Handler(Looper.getMainLooper());
+            Executor worker = Executors.newSingleThreadExecutor(task -> new Thread(task, "configuration-io"));
+            instance = new TermuxConfig(home, bundled, () -> LegacySettings.read(home, preferences.getAll()),
+                lastGood, worker, main::post);
             instance.reload();
         }
         return instance;
@@ -88,10 +90,17 @@ public final class TermuxConfig {
     }
 
     TermuxConfig(Path home, String bundled, Supplier<LegacySettings> migration, Path lastGoodFile) {
+        this(home, bundled, migration, lastGoodFile, Runnable::run, Runnable::run);
+    }
+
+    TermuxConfig(Path home, String bundled, Supplier<LegacySettings> migration, Path lastGoodFile,
+                 Executor worker, Executor dispatcher) {
         this.home = home;
         this.file = home.resolve(".config/rustermux/config.toml");
         this.lastGoodFile = lastGoodFile;
         this.migration = migration;
+        this.worker = worker;
+        this.dispatcher = dispatcher;
         TomlDocument document = null;
         Snapshot initial = new Snapshot(Collections.emptyMap());
         if (bundled != null) {
@@ -111,7 +120,8 @@ public final class TermuxConfig {
         this.bundledWarning = document == null ? "Bundled configuration unavailable; using compiled schema defaults." : null;
         this.template = document == null ? minimalTemplate() : document;
         this.defaults = initial;
-        this.current = initial;
+        latestIo = new Publication(0, new Update(initial, null, 0, true));
+        published = new AtomicReference<>(latestIo);
     }
 
     public File file() {
@@ -120,21 +130,25 @@ public final class TermuxConfig {
 
     /** The latest applied values. Objects reachable from this snapshot are immutable. */
     public Snapshot snapshot() {
-        return current;
+        return state().snapshot();
     }
 
     /** The latest load or write diagnostic, or null after a clean operation. */
     public String diagnostic() {
-        return diagnostic;
+        return state().diagnostic();
     }
 
-    /** Advances after a successful deliberate reload, including unchanged TOML with edited assets. */
-    public long reloadGeneration() {
-        return reloadGeneration;
+    /** Atomically reads the snapshot, its reload generation, and its diagnostic. */
+    public Update state() {
+        return published.get().update;
     }
 
     /** Synchronous startup and host-test entry point. UI callers use reloadAsync. */
     public synchronized boolean reload() {
+        return publish(load(false)).succeeded();
+    }
+
+    private synchronized Publication load(boolean deliberate) {
         try {
             String source;
             String migrationWarning = null;
@@ -147,24 +161,22 @@ public final class TermuxConfig {
                 migrationWarning = initialized.warning;
             }
             Validated result = decode(new TomlDocument(source), defaults, false);
-            apply(result.snapshot, source);
-            diagnostic = joinWarnings(bundledWarning, joinWarnings(migrationWarning, result.warning));
-            return true;
+            rememberLastGood(source);
+            String warning = joinWarnings(bundledWarning, joinWarnings(migrationWarning, result.warning));
+            return finish(result.snapshot, warning, true, deliberate);
         } catch (IOException | RuntimeException e) {
-            diagnostic = "Could not reload " + file + ". " + e.getMessage();
-            restoreLastGood();
-            return false;
+            return finish(lastGoodSnapshot(), "Could not reload " + file + ". " + e.getMessage(), false, false);
         }
     }
 
     /** Reads and validates off the UI thread, in order with writes. */
-    public void reloadAsync(Consumer<Boolean> completion) {
-        execute(this::reload, completion, true);
+    public void reloadAsync(Consumer<Update> completion) {
+        execute(() -> load(true), completion);
     }
 
     /** Commits a UI edit only if that key is unchanged since the originating snapshot. */
-    public <T> void setAsync(ConfigKeys.Key<T> key, T expected, T value, Consumer<Boolean> completion) {
-        execute(() -> setIfCurrent(key, expected, value), completion, false);
+    public <T> void setAsync(ConfigKeys.Key<T> key, T expected, T value, Consumer<Update> completion) {
+        execute(() -> write(key, Objects.requireNonNull(expected), value), completion);
     }
 
     public void addObserver(Runnable observer) {
@@ -175,32 +187,46 @@ public final class TermuxConfig {
         observers.remove(observer);
     }
 
-    private void execute(Supplier<Boolean> operation, Consumer<Boolean> completion, boolean reload) {
-        Handler main = new Handler(Looper.getMainLooper());
+    private void execute(Supplier<Publication> operation, Consumer<Update> completion) {
         worker.execute(() -> {
-            boolean succeeded = operation.get();
-            main.post(() -> {
-                if (succeeded && reload) reloadGeneration++;
-                completion.accept(succeeded);
-                if (succeeded) for (Runnable observer : observers) observer.run();
+            Publication result = operation.get();
+            dispatcher.execute(() -> {
+                Update update = publish(result);
+                completion.accept(update);
+                if (update.succeeded() && published.get() == result) {
+                    for (Runnable observer : observers) observer.run();
+                }
             });
         });
     }
 
+    private Update publish(Publication result) {
+        // Synchronous startup/test operations can publish while an earlier callback waits.
+        published.updateAndGet(previous -> previous.sequence < result.sequence ? result : previous);
+        return result.update;
+    }
+
+    private Publication finish(Snapshot snapshot, String diagnostic, boolean succeeded, boolean reloaded) {
+        Update previous = latestIo.update;
+        if (previous.snapshot().values.equals(snapshot.values)) snapshot = previous.snapshot();
+        long generation = previous.reloadGeneration() + (reloaded ? 1 : 0);
+        return latestIo = new Publication(latestIo.sequence + 1, new Update(snapshot, diagnostic, generation, succeeded));
+    }
+
     /** Synchronous test entry point. UI callers use setAsync. */
     public synchronized <T> boolean set(ConfigKeys.Key<T> key, T value) {
-        return write(key, null, value);
+        return publish(write(key, null, value)).succeeded();
     }
 
     synchronized <T> boolean setIfCurrent(ConfigKeys.Key<T> key, T expected, T value) {
-        return write(key, Objects.requireNonNull(expected), value);
+        return publish(write(key, Objects.requireNonNull(expected), value)).succeeded();
     }
 
-    private <T> boolean write(ConfigKeys.Key<T> key, T expected, T value) {
+    private synchronized <T> Publication write(ConfigKeys.Key<T> key, T expected, T value) {
+        Snapshot previous = latestIo.update.snapshot();
         T validValue = key.decoder.apply(value);
         if (key == ConfigKeys.VERSION || validValue == null) {
-            diagnostic = "Invalid value for " + key.path + ".";
-            return false;
+            return finish(previous, "Invalid value for " + key.path + ".", false, false);
         }
         try {
             if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) initialize();
@@ -216,13 +242,11 @@ public final class TermuxConfig {
                 Validated result = decode(updated, defaults, false);
                 if (!source.equals(updated.text)) install(file, updated.text, true, source);
                 else requireUnchanged(file, source);
-                apply(result.snapshot, updated.text);
-                diagnostic = joinWarnings(bundledWarning, result.warning);
-                return true;
+                rememberLastGood(updated.text);
+                return finish(result.snapshot, joinWarnings(bundledWarning, result.warning), true, false);
             }
         } catch (IOException | RuntimeException e) {
-            diagnostic = "Could not save " + key.path + " in " + file + ". " + e.getMessage();
-            return false;
+            return finish(previous, "Could not save " + key.path + " in " + file + ". " + e.getMessage(), false, false);
         }
     }
 
@@ -240,10 +264,8 @@ public final class TermuxConfig {
         return home.resolve(path).normalize();
     }
 
-    private void apply(Snapshot snapshot, String source) {
-        if (!current.values.equals(snapshot.values)) current = snapshot;
+    private void rememberLastGood(String source) {
         hasLoadedSavedConfig = true;
-        migrationPerformed = true;
         if (lastGoodFile != null) {
             try {
                 String previous;
@@ -259,15 +281,17 @@ public final class TermuxConfig {
         }
     }
 
-    private void restoreLastGood() {
-        if (hasLoadedSavedConfig || lastGoodFile == null) return;
-        try {
-            current = decode(new TomlDocument(readFile(lastGoodFile)), defaults, false).snapshot;
-            hasLoadedSavedConfig = true;
-            migrationPerformed = true;
-        } catch (IOException | RuntimeException ignored) {
-            // Safe bundled values are available even if the previous configuration is unavailable.
+    private Snapshot lastGoodSnapshot() {
+        if (!hasLoadedSavedConfig && lastGoodFile != null) {
+            try {
+                Snapshot recovered = decode(new TomlDocument(readFile(lastGoodFile)), defaults, false).snapshot;
+                hasLoadedSavedConfig = true;
+                return recovered;
+            } catch (IOException | RuntimeException ignored) {
+                // Safe bundled values are available even if the previous configuration is unavailable.
+            }
         }
+        return latestIo.update.snapshot();
     }
 
     private Initialization initialize() throws IOException {
@@ -281,7 +305,7 @@ public final class TermuxConfig {
             } catch (NoSuchFileException absent) {
                 // The lock coordinates app writers. An independent editor need not take it.
             }
-            boolean migrated = migrationPerformed || (lastGoodFile != null && Files.exists(lastGoodFile));
+            boolean migrated = hasLoadedSavedConfig || (lastGoodFile != null && Files.exists(lastGoodFile));
             LegacySettings legacy = migrated ? new LegacySettings() : migration.get();
             TomlDocument document = template;
             for (Map.Entry<ConfigKeys.Key<?>, Object> entry : legacy.values.entrySet()) {
@@ -475,23 +499,10 @@ public final class TermuxConfig {
 
     }
 
-    private static final class Initialization {
-        final String contents;
-        final String warning;
+    /** The outcome and values from one serialized operation. */
+    public record Update(Snapshot snapshot, String diagnostic, long reloadGeneration, boolean succeeded) {}
 
-        Initialization(String contents, String warning) {
-            this.contents = contents;
-            this.warning = warning;
-        }
-    }
-
-    private static final class Validated {
-        final Snapshot snapshot;
-        final String warning;
-
-        Validated(Snapshot snapshot, String warning) {
-            this.snapshot = snapshot;
-            this.warning = warning;
-        }
-    }
+    private record Publication(long sequence, Update update) {}
+    private record Initialization(String contents, String warning) {}
+    private record Validated(Snapshot snapshot, String warning) {}
 }

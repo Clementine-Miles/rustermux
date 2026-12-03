@@ -72,7 +72,8 @@ public final class SettingsActivity extends Activity {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))));
 
         addHeading(R.string.settings_diagnostics);
-        addAction(R.string.settings_config_status, () -> showConfigStatus(R.string.settings_config_status));
+        addAction(R.string.settings_config_status,
+            () -> showConfigStatus(R.string.settings_config_status, config.diagnostic()));
         addAction(R.string.settings_log_level, this::showLogLevels);
         addToggle(R.string.settings_key_logging, ConfigKeys.KEY_LOGGING);
         addToggle(R.string.settings_crash_notifications, ConfigKeys.CRASH_NOTIFICATIONS);
@@ -98,11 +99,11 @@ public final class SettingsActivity extends Activity {
 
     private <T> void updateSetting(ConfigKeys.Key<T> key, T value,
                                    java.util.function.Consumer<Boolean> completion) {
-        config.setAsync(key, config.snapshot().get(key), value, success -> {
+        config.setAsync(key, config.snapshot().get(key), value, update -> {
             if (isDestroyed()) return;
-            if (success) onSettingsChanged();
-            else showConfigStatus(R.string.settings_config_write_failed);
-            completion.accept(success);
+            if (update.succeeded()) onSettingsChanged();
+            else showConfigStatus(R.string.settings_config_write_failed, update.diagnostic());
+            completion.accept(update.succeeded());
         });
     }
 
@@ -150,8 +151,7 @@ public final class SettingsActivity extends Activity {
         row.setPaddingRelative(dp(12), dp(4), dp(12), dp(4));
     }
 
-    private void showConfigStatus(int title) {
-        String diagnostic = config.diagnostic();
+    private void showConfigStatus(int title, String diagnostic) {
         if (diagnostic == null) {
             diagnostic = getString(title == R.string.settings_config_write_failed
                 ? R.string.settings_config_write_hint : R.string.settings_config_valid);

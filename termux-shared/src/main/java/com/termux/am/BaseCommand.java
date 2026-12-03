@@ -43,8 +43,9 @@ public abstract class BaseCommand {
      */
     public int run(String[] args) {
         if (args.length < 1) {
+            // The packaged termux-am --am-help sends an empty request.
             onShowUsage(out);
-            return 1;
+            return 0;
         }
 
         mArgs.init(args, 0);
@@ -55,6 +56,7 @@ public abstract class BaseCommand {
             onShowUsage(err);
             err.println();
             err.println("Error: " + e.getMessage());
+            return 1;
         } catch (Exception e) {
             e.printStackTrace(err);
             return 1;
@@ -67,16 +69,6 @@ public abstract class BaseCommand {
      */
     public void showUsage() {
         onShowUsage(err);
-    }
-
-    /**
-     * Convenience to show usage information to error output along
-     * with an error message.
-     */
-    public void showError(String message) {
-        onShowUsage(err);
-        err.println();
-        err.println(message);
     }
 
     /**

@@ -8,8 +8,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -122,6 +126,68 @@ public class TermuxConfigTest {
         assertTrue(store.reload());
         assertEquals(17, (int) store.snapshot().get(ConfigKeys.MARGIN_HORIZONTAL));
         assertFalse(store.snapshot().get(ConfigKeys.SHOW_TAB_BAR));
+    }
+
+    @Test
+    public void publishesQueuedOutcomesInOrderWithTheirOwnDiagnosticsAndSnapshots() throws Exception {
+        Queue<Runnable> main = new ArrayDeque<>();
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new,
+            null, Runnable::run, main::add);
+        assertTrue(store.reload());
+        TermuxConfig.Update initial = store.state();
+        List<TermuxConfig.Update> outcomes = new ArrayList<>();
+        List<TermuxConfig.Update> changes = new ArrayList<>();
+        store.addObserver(() -> changes.add(store.state()));
+
+        store.setAsync(ConfigKeys.FONT_SIZE, 18, 30, outcomes::add);
+        write(store.file().toPath(), "version = 1\n[fonts]\nsize-px = 20\n");
+        store.reloadAsync(outcomes::add);
+        store.setAsync(ConfigKeys.FONT_SIZE, 20, 24, outcomes::add);
+        assertSame(initial, store.state());
+
+        main.remove().run();
+        TermuxConfig.Update conflict = outcomes.get(0);
+        assertFalse(conflict.succeeded());
+        assertTrue(conflict.diagnostic(), conflict.diagnostic().contains("changed since"));
+        assertSame(initial.snapshot(), conflict.snapshot());
+        assertSame(conflict, store.state());
+        assertTrue(changes.isEmpty());
+
+        main.remove().run();
+        TermuxConfig.Update reloaded = outcomes.get(1);
+        assertTrue(reloaded.succeeded());
+        assertNull(reloaded.diagnostic());
+        assertEquals(20, (int) reloaded.snapshot().get(ConfigKeys.FONT_SIZE));
+        assertEquals(1, reloaded.reloadGeneration());
+        assertSame(reloaded, changes.get(0));
+        assertSame(reloaded, store.state());
+
+        main.remove().run();
+        TermuxConfig.Update persisted = outcomes.get(2);
+        assertTrue(persisted.succeeded());
+        assertEquals(24, (int) persisted.snapshot().get(ConfigKeys.FONT_SIZE));
+        assertEquals(1, persisted.reloadGeneration());
+        assertSame(persisted, changes.get(1));
+        assertSame(persisted, store.state());
+    }
+
+    @Test
+    public void delayedCallbackCannotReplaceNewerState() throws Exception {
+        Queue<Runnable> main = new ArrayDeque<>();
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new,
+            null, Runnable::run, main::add);
+        assertTrue(store.reload());
+        List<TermuxConfig.Update> outcomes = new ArrayList<>();
+        List<TermuxConfig.Update> changes = new ArrayList<>();
+        store.addObserver(() -> changes.add(store.state()));
+
+        store.setAsync(ConfigKeys.FONT_SIZE, 0, 20, outcomes::add);
+        assertTrue(store.set(ConfigKeys.FONT_SIZE, 24));
+        main.remove().run();
+
+        assertEquals(20, (int) outcomes.get(0).snapshot().get(ConfigKeys.FONT_SIZE));
+        assertEquals(24, (int) store.snapshot().get(ConfigKeys.FONT_SIZE));
+        assertTrue(changes.isEmpty());
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.termux.shared.shell.command.runner.app;
 import android.content.Context;
 
 import com.termux.shared.shell.command.ExecutionRequest;
+import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
 import java.io.File;
@@ -27,18 +28,18 @@ public final class AppShell {
     private void execute(Context context, ExecutionRequest request) {
         Process process;
         try {
-            TermuxShellEnvironment.Prepared command = TermuxShellEnvironment.prepare(context, request);
+            CommandPreparation.Prepared command = TermuxShellEnvironment.prepare(context, request);
 
             // Internal background actions have no stdin or output consumer.
             File nullDevice = new File("/dev/null");
-            ProcessBuilder builder = new ProcessBuilder(command.command)
-                .directory(command.directory)
+            ProcessBuilder builder = new ProcessBuilder(command.command())
+                .directory(command.directory().toFile())
                 .redirectInput(nullDevice)
                 .redirectOutput(nullDevice)
                 .redirectError(nullDevice);
             Map<String, String> environment = builder.environment();
             environment.clear();
-            environment.putAll(command.environment);
+            environment.putAll(command.environment());
             process = builder.start();
         } catch (IOException | SecurityException failure) {
             notifyExit(null, failure);

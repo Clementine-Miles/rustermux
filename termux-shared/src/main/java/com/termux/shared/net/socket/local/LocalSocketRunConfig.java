@@ -5,8 +5,6 @@ import androidx.annotation.NonNull;
 import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
 
-import java.nio.charset.StandardCharsets;
-
 
 /**
  * Run config for {@link LocalSocketManager}.
@@ -47,53 +45,6 @@ public class LocalSocketRunConfig {
     protected final ILocalSocketManager mLocalSocketManagerClient;
 
     /**
-     * The {@link LocalServerSocket} file descriptor.
-     * Value will be `>= 0` if socket has been created successfully and `-1` if not created or closed.
-     */
-    protected int mFD = -1;
-
-    /**
-     * The {@link LocalClientSocket} receiving (SO_RCVTIMEO) timeout in milliseconds.
-     *
-     * https://manpages.debian.org/testing/manpages/socket.7.en.html
-     * https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/services/core/java/com/android/server/am/NativeCrashListener.java;l=55
-     * Defaults to {@link #DEFAULT_RECEIVE_TIMEOUT}.
-     */
-    protected Integer mReceiveTimeout;
-    public static final int DEFAULT_RECEIVE_TIMEOUT = 10000;
-
-    /**
-     * The {@link LocalClientSocket} sending (SO_SNDTIMEO) timeout in milliseconds.
-     *
-     * https://manpages.debian.org/testing/manpages/socket.7.en.html
-     * https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/services/core/java/com/android/server/am/NativeCrashListener.java;l=55
-     * Defaults to {@link #DEFAULT_SEND_TIMEOUT}.
-     */
-    protected Integer mSendTimeout;
-    public static final int DEFAULT_SEND_TIMEOUT = 10000;
-
-    /**
-     * The {@link LocalClientSocket} deadline in milliseconds. When the deadline has elapsed after
-     * creation time of client socket, all reads and writes will error out. Set to 0, for no
-     * deadline.
-     * Defaults to {@link #DEFAULT_DEADLINE}.
-     */
-    protected Long mDeadline;
-    public static final int DEFAULT_DEADLINE = 0;
-
-    /**
-     * The {@link LocalServerSocket} backlog for the maximum length to which the queue of pending connections
-     * for the socket may grow. This value may be ignored or may not have one-to-one mapping
-     * in kernel implementation. Value must be greater than 0.
-     *
-     * https://cs.android.com/android/platform/superproject/+/android-12.0.0_r32:frameworks/base/core/java/android/net/LocalSocketManager.java;l=31
-     * Defaults to {@link #DEFAULT_BACKLOG}.
-     */
-    protected Integer mBacklog;
-    public static final int DEFAULT_BACKLOG = 50;
-
-
-    /**
      * Create an new instance of {@link LocalSocketRunConfig}.
      *
      * @param title The {@link #mTitle} value.
@@ -103,7 +54,7 @@ public class LocalSocketRunConfig {
     public LocalSocketRunConfig(@NonNull String title, @NonNull String path, @NonNull ILocalSocketManager localSocketManagerClient) {
         mTitle = title;
         mLocalSocketManagerClient = localSocketManagerClient;
-        mAbstractNamespaceSocket = path.getBytes(StandardCharsets.UTF_8)[0] == 0;
+        mAbstractNamespaceSocket = !path.isEmpty() && path.charAt(0) == '\0';
 
         if (mAbstractNamespaceSocket)
             mPath = path;
@@ -138,61 +89,6 @@ public class LocalSocketRunConfig {
         return mLocalSocketManagerClient;
     }
 
-    /** Get {@link #mFD}. */
-    public Integer getFD() {
-        return mFD;
-    }
-
-    /** Set {@link #mFD}. Value must be greater than 0 or -1. */
-    public void setFD(int fd) {
-        if (fd >= 0)
-            mFD = fd;
-        else
-            mFD = -1;
-    }
-
-    /** Get {@link #mReceiveTimeout} if set, otherwise {@link #DEFAULT_RECEIVE_TIMEOUT}. */
-    public Integer getReceiveTimeout() {
-        return mReceiveTimeout != null ? mReceiveTimeout : DEFAULT_RECEIVE_TIMEOUT;
-    }
-
-    /** Set {@link #mReceiveTimeout}. */
-    public void setReceiveTimeout(Integer receiveTimeout) {
-        mReceiveTimeout = receiveTimeout;
-    }
-
-    /** Get {@link #mSendTimeout} if set, otherwise {@link #DEFAULT_SEND_TIMEOUT}. */
-    public Integer getSendTimeout() {
-        return mSendTimeout != null ? mSendTimeout : DEFAULT_SEND_TIMEOUT;
-    }
-
-    /** Set {@link #mSendTimeout}. */
-    public void setSendTimeout(Integer sendTimeout) {
-        mSendTimeout = sendTimeout;
-    }
-
-    /** Get {@link #mDeadline} if set, otherwise {@link #DEFAULT_DEADLINE}. */
-    public Long getDeadline() {
-        return mDeadline != null ? mDeadline : DEFAULT_DEADLINE;
-    }
-
-    /** Set {@link #mDeadline}. */
-    public void setDeadline(Long deadline) {
-        mDeadline = deadline;
-    }
-
-    /** Get {@link #mBacklog} if set, otherwise {@link #DEFAULT_BACKLOG}. */
-    public Integer getBacklog() {
-        return mBacklog != null ? mBacklog : DEFAULT_BACKLOG;
-    }
-
-    /** Set {@link #mBacklog}. Value must be greater than 0. */
-    public void setBacklog(Integer backlog) {
-        if (backlog > 0)
-            mBacklog = backlog;
-    }
-
-
     /**
      * Get a log {@link String} for {@link LocalSocketRunConfig}.
      *
@@ -214,11 +110,6 @@ public class LocalSocketRunConfig {
         logString.append("\n").append(Logger.getSingleLineLogStringEntry("Path", mPath, "-"));
         logString.append("\n").append(Logger.getSingleLineLogStringEntry("AbstractNamespaceSocket", mAbstractNamespaceSocket, "-"));
         logString.append("\n").append(Logger.getSingleLineLogStringEntry("LocalSocketManagerClient", mLocalSocketManagerClient.getClass().getName(), "-"));
-        logString.append("\n").append(Logger.getSingleLineLogStringEntry("FD", mFD, "-"));
-        logString.append("\n").append(Logger.getSingleLineLogStringEntry("ReceiveTimeout", getReceiveTimeout(), "-"));
-        logString.append("\n").append(Logger.getSingleLineLogStringEntry("SendTimeout", getSendTimeout(), "-"));
-        logString.append("\n").append(Logger.getSingleLineLogStringEntry("Deadline", getDeadline(), "-"));
-        logString.append("\n").append(Logger.getSingleLineLogStringEntry("Backlog", getBacklog(), "-"));
 
         return logString.toString();
     }
