@@ -122,6 +122,23 @@
     <string name="title_file_received">Save file in ~/downloads/</string>
     <string name="action_file_received_edit">Edit</string>
     <string name="action_file_received_open_directory">Open directory</string>
+    <string name="file_receive_open_url">Open shared URL</string>
+    <string name="file_receive_confirm_url">Pass this URL to the Termux URL opener?\n\n%1$s</string>
+    <string name="file_receive_reading_name">Reading attachment name…</string>
+    <string name="file_receive_copying">Saving attachment…</string>
+    <string name="file_receive_progress">Saved %1$d MiB</string>
+    <string name="file_receive_default_name">shared-file</string>
+    <string name="file_receive_invalid_request">Share text or a content URI with Termux.</string>
+    <string name="file_receive_permission_denied">The sender did not grant access to this attachment.</string>
+    <string name="file_receive_invalid_name">Enter a single file name without path separators.</string>
+    <string name="file_receive_collision">A file with this name already exists. Share again and choose another name.</string>
+    <string name="file_receive_too_large">This attachment exceeds the 128 MiB import limit.</string>
+    <string name="file_receive_busy">Other file imports are in progress. Try again after one completes.</string>
+    <string name="file_receive_timeout">The attachment provider took too long to respond.</string>
+    <string name="file_receive_error">File import</string>
+    <string name="file_receive_failed">Termux could not save the attachment.</string>
+    <string name="file_receive_editor_unavailable">Create an executable ~/bin/termux-file-editor to open shared files.</string>
+    <string name="file_receive_url_opener_unavailable">Create an executable ~/bin/termux-url-opener to open shared URLs.</string>
 
 
 

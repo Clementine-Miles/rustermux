@@ -17,6 +17,12 @@ The launch intent carries addresses for request-specific Unix sockets through th
 
 An APT-installed upstream `termux-api` package targets its companion app and is outside this integration contract. App upgrades leave package-managed executables and user files alone. The upgrade recognizes prior bundled wrapper content by SHA-256 and removes those retired files only in the private command directory, including the retired USB callback. It preserves unrecognized content and symlinks. Direct calls to a removed method on the bundled receiver return an unsupported-method error.
 
+## Receiving files and links
+
+The Android share target accepts text and content URIs. Send attachments using an Android URI read grant. The receiver rejects external `file://` input. The user confirms a shared URL before it is passed as one argument to `~/bin/termux-url-opener`. For an attachment, the user chooses a single filename in `~/downloads`. The receiver stages the import privately and publishes only a complete file. An existing filename, including a symlink, is a collision. Choose another name to keep both files. The editor hook receives the saved path as one argument.
+
+The receiver admits two concurrent provider operations with no waiting queue. Name metadata and file copying run off the UI thread. The streamed attachment limit is 128 MiB. Text sent in the intent is capped at 1 Mi UTF-16 code units before encoding. The user can cancel from the progress dialog, and a transfer has a 120-second cancellation deadline before publication. A provider operation blocked in Android may hold its slot until it actually returns. Cancellation before publication leaves the destination untouched. Android process death can leave a hidden staging file in `~/downloads`.
+
 ## Retired functionality
 
 | Removed commands | Former implementation and removed support |
