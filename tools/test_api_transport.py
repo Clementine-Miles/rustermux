@@ -149,6 +149,7 @@ public class JNI {
         System.load(args[0]);
         int[] result = new int[3];
         int[] status = new int[1];
+        check(signal(0, 9) == -22 && signal(-1, 9) == -22, "reject non-child signal targets");
         byte[][] argv = {
             bytes("custom-shell-name"), bytes("-c"),
             bytes("test -t 0 && test -t 1 && : </dev/tty && " +
@@ -160,6 +161,7 @@ public class JNI {
         try {
             check(observeExit(result[0]) == 0, "observeExit");
             check(reap(result[0], status) == 0 && status[0] == 42, "controlling terminal and argv boundaries");
+            check(reap(result[0], status) == -10, "the direct child can only be reaped once");
         } finally {
             closeMaster(descriptor);
         }

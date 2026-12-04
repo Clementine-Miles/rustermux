@@ -38,6 +38,20 @@ EXPECTED_LIBRARIES = {
     API_EXECUTABLE,
     "libtermux-bootstrap.so",
 }
+JNI_EXPORTS = {
+    "libtermux.so": {
+        "Java_com_termux_process_JNI_" + name for name in (
+            "spawn", "spawnWithoutTerminal", "closeMaster", "setPtyWindowSize", "observeExit", "reap", "signal",
+        )
+    },
+    "liblocal-socket.so": {
+        "Java_com_termux_shared_net_socket_local_LocalSocketManager_" + name for name in (
+            "createServerSocket", "isStaleFilesystemSocket", "accept", "read", "send", "setTimeouts",
+            "readPeerCredentials", "shutdownSocket", "closeSocket",
+        )
+    },
+    "libtermux-bootstrap.so": {"Java_com_termux_app_TermuxInstaller_getZip"},
+}
 API_WRAPPERS = {
     f"termux-{command}" for command in (
         "battery-status", "clipboard-get", "clipboard-set", "notification",
@@ -142,6 +156,41 @@ def verify_elf(name, binary, *, native_api=None, executable=False):
             raise ValueError(f"{name} has an unexpected Android ELF interpreter")
         if executable and not struct.unpack_from("<Q", binary, 24)[0]:
             raise ValueError(f"{name} has no executable entry point")
+
+
+def verify_jni_exports(name, binary, expected):
+    section_offset = struct.unpack_from("<Q", binary, 40)[0]
+    entry_size, entry_count = struct.unpack_from("<HH", binary, 58)
+    if entry_size != 64 or section_offset + entry_size * entry_count > len(binary):
+        raise ValueError(f"{name} has an invalid ELF section header table")
+
+    def read_section(index):
+        return struct.unpack_from("<IIQQQQIIQQ", binary, section_offset + entry_size * index)
+
+    exports = set()
+    for index in range(entry_count):
+        _, kind, _, _, offset, size, link, _, _, symbol_size = read_section(index)
+        if kind != 11:  # SHT_DYNSYM
+            continue
+        if symbol_size != 24 or size % symbol_size or link >= entry_count or offset + size > len(binary):
+            raise ValueError(f"{name} has an invalid dynamic symbol table")
+        _, string_kind, _, _, string_offset, string_size, *_ = read_section(link)
+        if string_kind != 3 or string_offset + string_size > len(binary):
+            raise ValueError(f"{name} has an invalid dynamic symbol string table")
+        strings = binary[string_offset:string_offset + string_size]
+        for cursor in range(offset, offset + size, symbol_size):
+            start, info, visibility, section, _, _ = struct.unpack_from("<IBBHQQ", binary, cursor)
+            if section == 0 or (info >> 4) not in (1, 2) or (visibility & 3) not in (0, 3):
+                continue
+            end = strings.find(b"\0", start)
+            if end == -1:
+                raise ValueError(f"{name} has an invalid dynamic symbol name")
+            symbol = strings[start:end]
+            if symbol.startswith(b"Java_"):
+                exports.add(symbol.decode("ascii"))
+
+    if exports != expected:
+        raise ValueError(f"{name} JNI exports changed: {', '.join(sorted(exports ^ expected))}")
 
 
 def verify_manifest(apk_path, build_tools):
@@ -261,12 +310,13 @@ def verify_apk(apk_path, bootstrap_path, build_tools):
             libraries.add(library)
             binary = apk.read(entry)
             verify_elf(entry.filename, binary, native_api=NATIVE_API, executable=library == API_EXECUTABLE)
+            if library in JNI_EXPORTS:
+                verify_jni_exports(entry.filename, binary, JNI_EXPORTS[library])
             if library == "libtermux-bootstrap.so" and binary.count(bootstrap) != 1:
                 raise ValueError("The bootstrap library must contain one copy of the AArch64 archive")
 
-        missing = EXPECTED_LIBRARIES - libraries
-        if missing:
-            raise ValueError(f"Missing native libraries {', '.join(sorted(missing))}")
+        if libraries != EXPECTED_LIBRARIES:
+            raise ValueError(f"APK native libraries changed: {', '.join(sorted(libraries ^ EXPECTED_LIBRARIES))}")
         verify_signature(apk, apk_path, build_tools)
     print(
         f"Verified {len(libraries)} AArch64 APK libraries and "

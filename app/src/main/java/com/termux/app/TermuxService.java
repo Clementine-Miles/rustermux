@@ -530,7 +530,7 @@ public final class TermuxService extends Service {
         if (!sessions.terminating(id)) return false;
         boolean root = sessions.requestsRoot(id);
         TerminalSession.Termination outcome = terminal.terminate(root);
-        if (!root && outcome == TerminalSession.Termination.PERMISSION_DENIED) terminal.terminate(true);
+        if (!root && outcome == TerminalSession.Termination.PERMISSION_DENIED) terminal.closeProcessTransport();
         if (outcome == TerminalSession.Termination.PERMISSION_DENIED || root && outcome == TerminalSession.Termination.UNAVAILABLE) {
             Logger.showToast(this, getString(R.string.session_cleanup_pending), true);
         } else if (outcome != TerminalSession.Termination.ACCEPTED &&

@@ -162,6 +162,10 @@ public final class TerminalSession extends TerminalOutput {
         };
     }
 
+    public void closeProcessTransport() {
+        if (mProcess != null) mProcess.closeTransport();
+    }
+
     public boolean finishIfRunning() {
         return terminate(false) == Termination.ACCEPTED;
     }

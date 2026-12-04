@@ -187,7 +187,7 @@ public final class PtyProcess {
                 synchronized (this) {
                     signalLocked();
                 }
-                shutdownTransport();
+                closeTransport();
             }
             ready.countDown();
             waitForExit(created[0], waited, readerFinished, ioFinished, launchDelivered);
@@ -270,7 +270,7 @@ public final class PtyProcess {
                 result = child == Child.CHILD_REAP_PENDING ? Termination.CLEANUP_PENDING : Termination.UNAVAILABLE;
             }
         }
-        if (releasePty) shutdownTransport();
+        if (releasePty) closeTransport();
         return result;
     }
 
@@ -286,7 +286,8 @@ public final class PtyProcess {
         return status == -OsConstants.EPERM ? Termination.PERMISSION_DENIED : Termination.UNAVAILABLE;
     }
 
-    private void shutdownTransport() {
+    /** Close the transport independently of the direct child's signal and wait state. */
+    public void closeTransport() {
         boolean closed;
         synchronized (this) {
             transportStopping = true;
@@ -351,7 +352,7 @@ public final class PtyProcess {
         } catch (InterruptedException failure) {
             interrupted = true;
         }
-        shutdownTransport();
+        closeTransport();
         while (true) {
             try {
                 ioFinished.await();
@@ -387,11 +388,14 @@ public final class PtyProcess {
     private boolean dispatch(Consumer<Listener> event) {
         if (listener == null) return false;
         try {
-            return dispatcher.test(() -> {
+            boolean accepted = dispatcher.test(() -> {
                 Listener receiver = listener;
                 if (receiver != null) event.accept(receiver);
             });
+            if (!accepted) detachListener();
+            return accepted;
         } catch (RuntimeException failure) {
+            detachListener();
             LOG.warning("Could not dispatch process event: " + failure.getMessage());
             return false;
         }
