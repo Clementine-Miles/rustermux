@@ -1,3 +1,7 @@
+import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.dsl.LibraryExtension
+import com.android.build.api.variant.AndroidComponentsExtension
+
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
@@ -23,12 +27,15 @@ ext.androidNativeApi = nativeApiLevel
 subprojects { module ->
     ['com.android.application', 'com.android.library'].each { pluginId ->
         module.pluginManager.withPlugin(pluginId) {
-            def android = module.extensions.getByName('android')
+            boolean application = pluginId == 'com.android.application'
+            def android = module.extensions.getByType(application ? ApplicationExtension : LibraryExtension)
             android.compileSdk = compileSdkLevel
             android.buildToolsVersion = buildTools
             android.ndkVersion = ndkRevision
             android.defaultConfig.minSdk = minSdkLevel
-            android.defaultConfig.targetSdk = targetSdkLevel
+            android.enableKotlin = false
+            if (application) android.defaultConfig.targetSdk = targetSdkLevel
+            else android.testOptions.targetSdk = targetSdkLevel
             android.defaultConfig.ndk.abiFilters.add(abi)
             android.compileOptions.sourceCompatibility = javaLevel
             android.compileOptions.targetCompatibility = javaLevel
@@ -39,7 +46,7 @@ subprojects { module ->
             module.tasks.withType(JavaCompile).configureEach { javaCompiler.set(compiler) }
             module.tasks.withType(Test).configureEach { javaLauncher.set(testRuntime) }
 
-            def components = module.extensions.getByName('androidComponents')
+            def components = module.extensions.getByType(AndroidComponentsExtension)
             components.beforeVariants(components.selector().withBuildType('debug')) { variant ->
                 variant.enable = false
             }

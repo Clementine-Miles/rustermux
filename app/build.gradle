@@ -1,3 +1,5 @@
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.BuiltArtifactsLoader
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -5,7 +7,6 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-def bootstrapDirectory = layout.buildDirectory.dir("generated/bootstrap")
 def appPackageName = "com.termux"
 def releaseSigningVariables = [
     "RUSTERMUX_KEYSTORE",
@@ -32,11 +33,6 @@ android {
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = appPackageName
 
-        externalNativeBuild {
-            ndkBuild {
-                arguments "TERMUX_BOOTSTRAP_DIR=${bootstrapDirectory.get().asFile.absolutePath}"
-            }
-        }
     }
 
     signingConfigs {
@@ -58,12 +54,6 @@ android {
             shrinkResources = false // Reproducible builds
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (suppliedSigningVariables) signingConfig = signingConfigs.release
-        }
-    }
-
-    externalNativeBuild {
-        ndkBuild {
-            path "src/main/cpp/Android.mk"
         }
     }
 
@@ -98,84 +88,37 @@ configurations.matching { it.name == "releaseRuntimeClasspath" }.configureEach {
     resolutionStrategy.activateDependencyLocking()
 }
 
-abstract class PrepareBootstrap extends DefaultTask {
-    @Input
-    abstract Property<String> getReleaseId()
+abstract class StageReleaseApk extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getApkDirectory()
 
-    @Input
-    abstract Property<String> getChecksum()
-
-    @OutputFile
-    abstract RegularFileProperty getArchive()
+    @Internal
+    abstract Property<BuiltArtifactsLoader> getArtifactLoader()
 
     @OutputFile
-    abstract RegularFileProperty getAssemblyInclude()
-
-    private static String sha256(File file) {
-        def digest = java.security.MessageDigest.getInstance("SHA-256")
-        file.withInputStream { input ->
-            def buffer = new byte[8192]
-            int count
-            while ((count = input.read(buffer)) != -1) {
-                digest.update(buffer, 0, count)
-            }
-        }
-        digest.digest().encodeHex().toString()
-    }
+    abstract RegularFileProperty getStagedApk()
 
     @TaskAction
-    void prepare() {
-        File archiveFile = archive.get().asFile
-        def directory = archiveFile.parentFile.toPath()
-        Files.createDirectories(directory)
-        String expected = checksum.get()
-        if (!archiveFile.isFile() || sha256(archiveFile) != expected) {
-            def source = URI.create("https://github.com/termux/termux-packages/releases/download/bootstrap-${releaseId.get()}/${archiveFile.name}")
-            logger.lifecycle("Downloading ${source}")
-            def temporary = Files.createTempFile(directory, "download-", ".zip")
-            try {
-                def connection = source.toURL().openConnection()
-                connection.connectTimeout = 15_000
-                connection.readTimeout = 60_000
-                connection.inputStream.withCloseable { input ->
-                    Files.copy(input, temporary, StandardCopyOption.REPLACE_EXISTING)
-                }
-                def actual = sha256(temporary.toFile())
-                if (actual != expected) {
-                    throw new GradleException("Wrong checksum for ${source}: expected ${expected}, got ${actual}")
-                }
-                Files.move(temporary, archiveFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temporary)
-            }
+    void stage() {
+        def artifacts = artifactLoader.get().load(apkDirectory.get())
+        if (artifacts == null || artifacts.elements.size() != 1) {
+            throw new GradleException("Expected a single Release APK from AGP")
         }
-
-        // The assembler's dependency file does not list .incbin files.
-        File include = assemblyInclude.get().asFile
-        String definition = "#define TERMUX_BOOTSTRAP_ARCHIVE \"${archiveFile.name}\" /* ${expected} */\n"
-        if (!include.isFile() || include.text != definition) include.text = definition
+        def output = stagedApk.get().asFile.toPath()
+        Files.createDirectories(output.parent)
+        Files.copy(new File(artifacts.elements.first().outputFile).toPath(), output, StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
-def archiveName = "bootstrap-${rootProject.androidNativeAbi.bootstrapArch}.zip"
-def downloadBootstrap = tasks.register("downloadBootstrap", PrepareBootstrap) {
-    releaseId.set("2026.02.12-r1%2Bapt.android-7")
-    checksum.set(providers.fileContents(layout.projectDirectory.file("bootstrap.sha256")).asText.map { it.trim() })
-    archive.set(bootstrapDirectory.map { it.file(archiveName) })
-    assemblyInclude.set(bootstrapDirectory.map { it.file("termux-bootstrap-archive.inc") })
-    // Verify the retained archive on every build, including restored build directories.
-    outputs.upToDateWhen { false }
-}
-
-tasks.configureEach {
-    if (name.startsWith("configureNdkBuild") || name.startsWith("buildNdkBuild")) {
-        dependsOn(downloadBootstrap)
+androidComponents {
+    onVariants(selector().withBuildType('release')) { variant ->
+        tasks.register('stageReleaseApk', StageReleaseApk) {
+            apkDirectory.set(variant.artifacts.get(SingleArtifact.APK.INSTANCE))
+            artifactLoader.set(variant.artifacts.builtArtifactsLoader)
+            stagedApk.set(layout.buildDirectory.file('verified/rustermux-arm64-release.apk'))
+        }
     }
 }
-tasks.withType(Test).configureEach {
-    def bootstrapArchive = downloadBootstrap.flatMap { it.archive }
-    inputs.file(bootstrapArchive)
-    systemProperty("rustermux.bootstrapArchive", bootstrapArchive.get().asFile.absolutePath)
-}
 
-apply from: "termux-api.gradle"
+apply from: "native.gradle"

@@ -50,7 +50,7 @@ jobs:
           log="$RUNNER_TEMP/rustermux-release.log"
           central=()
           for attempt in 1 2 3; do
-            if ./gradlew --console=plain "${central[@]}" clean :app:assembleRelease testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest 2>&1 | tee "$log"; then
+            if ./gradlew --console=plain --configuration-cache "${central[@]}" clean :app:stageReleaseApk testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest 2>&1 | tee "$log"; then
               exit 0
             else
               result=$?
@@ -85,13 +85,7 @@ jobs:
         id: verify
         shell: bash
         run: |
-          shopt -s nullglob
-          apks=(app/build/outputs/apk/release/app-release*.apk)
-          if (( ${#apks[@]} != 1 )); then
-            printf 'Expected one Release APK, found %s\n' "${#apks[@]}" >&2
-            exit 1
-          fi
-          apk="${apks[0]}"
+          apk=app/build/verified/rustermux-arm64-release.apk
           python3 tools/verify_apk.py "$apk"
           printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6

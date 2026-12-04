@@ -2,12 +2,12 @@
 
 ## Release build and verification
 
-Use a stable JDK 25, Android SDK Platform 36, Build Tools 35.0.0, and NDK 29.0.14206865. Set `JAVA_HOME` and `ANDROID_HOME`. The Release workflow uses Eclipse Temurin 25 and the same SDK versions as Gradle. [Build configuration](../gradle.properties) · [Dependency and plugin versions](../gradle/libs.versions.toml)
+Use a stable JDK 25, Android SDK Platform 36, Build Tools 36.0.0, and NDK 29.0.14206865. Set `JAVA_HOME` and `ANDROID_HOME`. The Release workflow uses Eclipse Temurin 25 and the same SDK versions as Gradle. [Build configuration](../gradle.properties) · [Dependency and plugin versions](../gradle/libs.versions.toml)
 
 | Layer | Production setting |
 | --- | --- |
-| Gradle wrapper and host JVM | Gradle 9.2.1 with JDK 25 LTS |
-| Android build and dexing | AGP 8.13.2, bundled D8/R8 8.13.19 |
+| Gradle wrapper and host JVM | Gradle 9.9.3 with JDK 25 LTS |
+| Android build and dexing | AGP 9.5.3 with its bundled D8/R8 |
 | Java compiler and host tests | JDK 25, including Robolectric 4.18.1 |
 | Java source and generated class files | Java 17, class-file major 61 |
 | Android app and native target | Compile SDK 36, minimum SDK 34, target SDK 28, ARM64-only native API 34 |
@@ -17,8 +17,8 @@ Gradle's pinned distribution checksum is in the wrapper properties. CI also veri
 From the checkout root, run these commands.
 
 ```bash
-./gradlew clean :app:assembleRelease testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest
-apk=app/build/outputs/apk/release/app-release-unsigned.apk
+./gradlew clean :app:stageReleaseApk testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest
+apk=app/build/verified/rustermux-arm64-release.apk
 python3 tools/verify_apk.py "$apk"
 python3 tools/test_api_transport.py   # Linux host with C and C++ compilers, JDK and Python 3
 ```
@@ -29,20 +29,7 @@ When Maven Central rate limits dependency downloads, `-PcentralAlternate=true` s
 
 ### Java 28 migration
 
-Gradle 9.2.1 documents JDK 25 host and toolchain support. AGP 8.13.2 requires JDK 17 or later. Each module compiles Java 17 source and emits Java 17 class files, even when `javac` runs on a newer host. Android library availability comes from the Android SDK and Lint checks the API 34 runtime floor. [Gradle compatibility](https://docs.gradle.org/9.2.1/userguide/compatibility.html) · [AGP release notes](https://developer.android.com/build/releases/agp-8-13-0-release-notes) · [JDK configuration for Android](https://developer.android.com/build/jdks)
-
-Isolated host probes accepted Java 21 and 25 class files in D8 and R8. A separate Java 21 build with `--configuration-cache -PjavaLanguageVersion=21` passed the full host Release suite, including APK verification. Java 17 remains the production source and class target. The baseline Robolectric 4.14.1 tests failed on JDK 25 because its ASM 9.7.1 could not read JDK 25 classes. Robolectric 4.18.1 uses ASM 9.11.1 and passes the JDK 25 suite. [Robolectric's pinned ASM](https://github.com/robolectric/robolectric/blob/robolectric-4.18.1/gradle/libs.versions.toml)
-
-For an optional Java 28 EA probe, keep the production `JAVA_HOME`. Set `JDK28_EA` to an isolated EA install and `AGP_BUILDER` to the resolved AGP `builder-8.13.2.jar` in the Gradle cache. From a temporary directory, run the following.
-
-```bash
-printf 'public class Probe {}\n' > Probe.java
-"$JDK28_EA/bin/javac" --release 28 Probe.java
-"$JAVA_HOME/bin/java" -cp "$AGP_BUILDER" com.android.tools.r8.D8 \
-  --min-api 34 --lib "$ANDROID_HOME/platforms/android-36/android.jar" Probe.class
-```
-
-Temurin 28 EA build 26 generated class-file major 72, which D8 and R8 8.13.19 rejected. A future upgrade requires a released JDK, Gradle host and toolchain support, compatible dexing and host test tools, and a complete Release run at the proposed source and class target. JNI remains the native boundary. [OpenJDK builds](https://github.com/openjdk/jdk/tags)
+The Android modules use JDK 25 for compilation and emit Java 17 class files. Java 28 remains a future migration candidate once a released JDK and the Android and host test pipeline pass the full Release checks. [Gradle compatibility](https://docs.gradle.org/current/userguide/compatibility.html) · [AGP 9.5 release notes](https://developer.android.com/build/releases/agp-9-5-0-release-notes)
 
 The app's minimum SDK and native API are 34, its compile SDK is 36, and its target SDK is 28. Gradle treats the minimum SDK, target SDK, native API and ARM64 ABI as production invariants. The APK verifier checks them independently of Gradle property overrides. Toolchain revisions remain explicit configuration. The Release runtime graph is locked in [app/gradle.lockfile](../app/gradle.lockfile). Review updates with `./gradlew :app:dependencies --configuration releaseRuntimeClasspath --write-locks`. Resolution locking fixes versions. Artifact checksums separately protect the Gradle distribution and the upstream Bootstrap, which is verified on every build that consumes it. The target preserves the existing userland's ability to execute files from the app's writable private prefix. The upstream `apt-android-7` name identifies the userland archive that the build verifies and embeds.
 
