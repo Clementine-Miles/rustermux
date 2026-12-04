@@ -127,6 +127,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
 
 public class JNI {
     static native int spawn(byte[] executable, byte[] cwd, byte[][] argv, byte[][] environment,
@@ -145,8 +146,45 @@ public class JNI {
         if (!pass) throw new AssertionError(message);
     }
 
+    private static void checkMasterCloseKeepsChildWaitable(Path fixtureDirectory) throws Exception {
+        Path ready = fixtureDirectory.resolve("pty-child-ready");
+        Path release = fixtureDirectory.resolve("pty-child-release");
+        byte[][] argv = {bytes("sh"), bytes("-c"),
+            bytes("trap '' HUP; : > \"$1\"; while [ ! -e \"$2\" ]; do /bin/sleep 0.01; done; exit 44"),
+            bytes("fixture"), bytes(ready.toString()), bytes(release.toString())};
+        int[] result = new int[3];
+        int[] status = new int[1];
+        int descriptor = spawn(bytes("/bin/sh"), bytes("/"), argv, new byte[0][], result, 24, 80, 8, 16);
+        check(descriptor >= 0 && result[0] > 0, "spawn child that survives hangup");
+        boolean waitConsumed = false;
+        try {
+            Path master = Path.of("/proc/self/fd", Integer.toString(descriptor));
+            check(Files.isSymbolicLink(master), "PTY master descriptor was handed off");
+            long started = System.nanoTime();
+            while (!Files.exists(ready)) {
+                check(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(3), "child did not install its hangup handler");
+                Thread.sleep(10);
+            }
+            closeMaster(descriptor);
+            descriptor = -1;
+            check(!Files.isSymbolicLink(master), "PTY master descriptor closed");
+            Files.createFile(release);
+            check(observeExit(result[0]) == 0, "master closure must not consume child ownership");
+            int waitResult = reap(result[0], status);
+            waitConsumed = waitResult == 0 || waitResult == -10;
+            check(waitResult == 0 && status[0] == 44, "the child completed independently after PTY closure");
+        } finally {
+            if (descriptor >= 0) closeMaster(descriptor);
+            if (!waitConsumed) {
+                signal(result[0], 9);
+                reap(result[0], status);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
+        checkMasterCloseKeepsChildWaitable(Path.of(args[1]).getParent());
         int[] result = new int[3];
         int[] status = new int[1];
         check(signal(0, 9) == -22 && signal(-1, 9) == -22, "reject non-child signal targets");

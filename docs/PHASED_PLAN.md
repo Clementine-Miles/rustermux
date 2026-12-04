@@ -1,6 +1,6 @@
 # Incremental Rust migration plan
 
-Use `a404266cdb63c39fc5ee94e32a8dee5cb223830e` as the requested characterization baseline. The newer `main` at `d74e9c4d2412f4d73b38a91bc72e76222ff46772` contains process, lifecycle, toolchain and memory work that any later landing on `main` must carry forward. Keep both revisions in fixture and performance metadata. Record a behavior difference explicitly when the two disagree. This planning phase stops before production implementation.
+Use `a404266cdb63c39fc5ee94e32a8dee5cb223830e` as the requested characterization baseline. The initial migration planning checkout at `d74e9c4d2412f4d73b38a91bc72e76222ff46772` contains the process, lifecycle, toolchain and memory work carried forward into the first fixes. Keep both revisions in fixture and performance metadata. Record a behavior difference explicitly when the two disagree.
 
 ## Verified baseline
 
@@ -35,7 +35,14 @@ The labels below identify dependencies, rather than release versions. Each PR de
 | **10. Retire Java paths** | Remove one legacy implementation at a time after parity, benchmarks, device testing and documented rollback drills. | Verify that framework callbacks, wire/config formats, package and signing identity, and APK integrity are preserved. Record which earlier release can replace the change safely and which state is compatible. |
 | **T. Target SDK and Userland research** | Separate prototype and approval track. Hold target SDK and package identity steady on the main migration. | Require device evidence for preserved writable-prefix package installation/execution and upgrade behavior, or a separately approved architecture with a tested migration. Keep prototype changes outside the main Release path. |
 
-For 1a, a bounded worker should open and read through granted `content://` access after the user accepts. Reject externally supplied `file://` by default unless the approved compatibility policy identifies a verifiable source authorization. Resolve and anchor the download directory, reject unsafe path components, stage into a private exclusive sibling, and use an atomic no-replace publication primitive with no unsafe check-then-open fallback. Enforce the byte cap while streaming, since provider-supplied lengths may be absent or wrong. Review compatible collision behavior and size limits against known workloads. For blocking provider calls, actual worker ownership continues until the call returns. For 1b, confirmation requests should use a bounded queue with expiry and should never invoke the clipboard from the parser worker.
+## First boundary fixes
+
+- The Phase 0 transcript fixtures pass on `a404266c` and the initial migration checkout. Release verification now pins the app's requested permissions and checks the private terminal service.
+- Phase 1a admits granted content URIs and authorized internal app-owned content. It rejects raw file URIs and existing destinations. The streaming limit is 128 MiB. User cancellation, provider deadlines and activity dismissal have explicit behavior. [File intake contract](android-api.md#receiving-files-and-links)
+- Phase 1b defaults OSC 52 to disabled. Its opt-in requires fresh confirmation, with clipboard reads ignored and ordinary copy/paste using their existing path. [Configuration](development.md#configuration)
+- Phase 1c tests verify that an admitted direct child keeps its slot through reaping after listener detachment, that a PTY close can precede child exit, and that bitmap resizing and decoding share the same transient capacity. Production limits remain those already established on `main`.
+
+The first boundary changes passed 298 host JVM tests, six Linux transport tests, Android Lint and Release APK verification. The instrumentation APK compiled. Android URI grants, app-private path access, clipboard focus behavior and performance still require device evidence.
 
 ## Benchmark, device and CI evidence
 
@@ -44,4 +51,4 @@ For 1a, a bounded worker should open and read through granted `content://` acces
 - The device matrix should include ARM64 Android 14 and a current supported Android version. Cover English, Chinese and Japanese IME composition, an external keyboard, copy/paste, large scrollback, 1/4/8 sessions, service background/restore and process death. Verify the same-signer upgrade and fresh-install paths, URI grants, scrolling/reflow with font fallback, PTY signals and package execution. Root provider results are specific to authorized devices and providers.
 - Run existing Java/Gradle JVM tests, Android Lint and static analysis, Linux JNI/CLI transport tests, and manifest/ELF/ABI/APK checks on each affected PR. Add Rust format, Clippy, unit, differential and deterministic property gates, Linux and macOS pure-crate checks, and bounded fuzz and benchmark jobs when the Rust workspace lands. Distinguish compilation of Android test artifacts from instrumentation execution.
 
-**Recommendation.** Approve Phase 0 characterization first and Phase 1a as the first production change. The external file intake currently combines untrusted filename handling, direct destination writes and UI-thread I/O. It can be tested and improved independently while terminal parity and device benchmark fixtures are prepared. Follow with the OSC 52 policy before routing any terminal effects through Rust. [Compatibility matrix](MIGRATION_MATRIX.md) · [Boundary proposal](RUST_BOUNDARY.md) · [Risk and product decisions](RISKS.md)
+The compatibility matrix and risk inventory describe the pinned planning snapshot. Use the validated boundary fixes above when extending the tests for a second engine. [Compatibility matrix](MIGRATION_MATRIX.md) · [Boundary proposal](RUST_BOUNDARY.md) · [Risk and product decisions](RISKS.md)

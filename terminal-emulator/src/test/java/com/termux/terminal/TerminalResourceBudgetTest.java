@@ -3,6 +3,9 @@ package com.termux.terminal;
 import org.junit.Test;
 
 import java.lang.ref.Reference;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -68,6 +71,43 @@ public class TerminalResourceBudgetTest {
         assertTrue(budget.retain(second));
         Reference.reachabilityFence(firstOwner);
         Reference.reachabilityFence(secondOwner);
+    }
+
+    @Test
+    public void concurrentDecodeUsesSharedCapacityUntilAbortedResizeReleasesIt() throws Exception {
+        TerminalGraphicsBudget budget = new TerminalGraphicsBudget(8, 12, 3);
+        Object visibleImage = new Object();
+        Object existingDecode = new Object();
+        Object resizeCopy = new Object();
+        assertTrue(budget.reserveTemporary(8));
+        TerminalGraphicsBudget.Charge visible = budget.track(visibleImage, 8);
+        assertTrue(budget.retain(visible));
+        assertTrue(budget.reserveTemporary(5));
+        TerminalGraphicsBudget.Charge original = budget.track(existingDecode, 5);
+        assertTrue(budget.reserveTemporary(7));
+        TerminalGraphicsBudget.Charge replacement = budget.track(resizeCopy, 7);
+
+        ExecutorService otherSession = Executors.newSingleThreadExecutor();
+        try {
+            assertFalse(otherSession.submit(() -> budget.reserveTemporary(1)).get(5, TimeUnit.SECONDS));
+            budget.release(replacement);
+            assertTrue(otherSession.submit(() -> budget.reserveTemporary(7)).get(5, TimeUnit.SECONDS));
+            Object secondDecode = new Object();
+            TerminalGraphicsBudget.Charge second = budget.track(secondDecode, 7);
+            assertFalse(budget.retain(second));
+            budget.release(visible);
+            assertTrue(budget.retain(second));
+            budget.release(original);
+            assertTrue(budget.reserveTemporary(12));
+            budget.releaseReservation(12);
+            budget.release(second);
+            Reference.reachabilityFence(secondDecode);
+        } finally {
+            otherSession.shutdownNow();
+            Reference.reachabilityFence(visibleImage);
+            Reference.reachabilityFence(existingDecode);
+            Reference.reachabilityFence(resizeCopy);
+        }
     }
 
     @Test
