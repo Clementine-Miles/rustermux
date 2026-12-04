@@ -93,6 +93,11 @@ dependencies {
     testImplementation libs.robolectric
 }
 
+// Lock the shipped graph without locking Android tooling or test-only configurations.
+configurations.matching { it.name == "releaseRuntimeClasspath" }.configureEach {
+    resolutionStrategy.activateDependencyLocking()
+}
+
 abstract class PrepareBootstrap extends DefaultTask {
     @Input
     abstract Property<String> getReleaseId()
@@ -146,7 +151,9 @@ abstract class PrepareBootstrap extends DefaultTask {
         }
 
         // The assembler's dependency file does not list .incbin files.
-        assemblyInclude.get().asFile.text = "#define TERMUX_BOOTSTRAP_ARCHIVE \"${archiveFile.name}\" /* ${expected} */\n"
+        File include = assemblyInclude.get().asFile
+        String definition = "#define TERMUX_BOOTSTRAP_ARCHIVE \"${archiveFile.name}\" /* ${expected} */\n"
+        if (!include.isFile() || include.text != definition) include.text = definition
     }
 }
 
@@ -156,6 +163,8 @@ def downloadBootstrap = tasks.register("downloadBootstrap", PrepareBootstrap) {
     checksum.set(providers.fileContents(layout.projectDirectory.file("bootstrap.sha256")).asText.map { it.trim() })
     archive.set(bootstrapDirectory.map { it.file(archiveName) })
     assemblyInclude.set(bootstrapDirectory.map { it.file("termux-bootstrap-archive.inc") })
+    // Verify the retained archive on every build, including restored build directories.
+    outputs.upToDateWhen { false }
 }
 
 tasks.configureEach {

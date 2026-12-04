@@ -6,6 +6,6 @@ Tap the session tabs to switch shells or long-press a tab for session actions. *
 
 Edit `~/.config/rustermux/config.toml` to configure fonts, Gruvbox palettes, extra keys, and shortcuts. Run `termux-reload-settings` to apply live settings. The first load can import supported legacy settings and leaves the original files in place.
 
-Build with JDK 17 and the pinned Android SDK using `./gradlew :app:assembleRelease`. Distributable APKs require a private release signer. An in-place update requires a matching signing identity and compatible version. The package remains `com.termux`, and the existing home and prefix paths remain in use.
+Build with JDK 25 and the pinned Android SDK using `./gradlew :app:assembleRelease`. Distributable APKs require a private release signer. An in-place update requires a matching signing identity and compatible version. The package remains `com.termux`, and the existing home and prefix paths remain in use.
 
 [Development, configuration, and signing](docs/development.md) · [Licenses](LICENSE.md)

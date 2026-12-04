@@ -14,10 +14,11 @@ from zipfile import BadZipFile, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_PROPERTIES = dict(line.split("=", 1) for line in (ROOT / "gradle.properties").read_text().splitlines()
                         if line and not line.startswith("#"))
-ABI = BUILD_PROPERTIES["androidAbi"]
+ABI = "arm64-v8a"
 PACKAGE = "com.termux"
-MIN_SDK = int(BUILD_PROPERTIES["minSdkVersion"])
-TARGET_SDK = int(BUILD_PROPERTIES["targetSdkVersion"])
+MIN_SDK = 34
+TARGET_SDK = 28
+NATIVE_API = 34
 PUBLIC_TEST_CERTIFICATE = "b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1"
 APK_SIGNING_MAGIC = b"APK Sig Block 42"
 BOOTSTRAP_PIN = ROOT / "app/bootstrap.sha256"
@@ -259,7 +260,7 @@ def verify_apk(apk_path, bootstrap_path, build_tools):
             library = parts[2]
             libraries.add(library)
             binary = apk.read(entry)
-            verify_elf(entry.filename, binary, native_api=MIN_SDK, executable=library == API_EXECUTABLE)
+            verify_elf(entry.filename, binary, native_api=NATIVE_API, executable=library == API_EXECUTABLE)
             if library == "libtermux-bootstrap.so" and binary.count(bootstrap) != 1:
                 raise ValueError("The bootstrap library must contain one copy of the AArch64 archive")
 

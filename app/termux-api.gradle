@@ -25,7 +25,7 @@ abstract class BuildTermuxApiClient extends DefaultTask {
     abstract Property<String> getNdkRevision()
 
     @Input
-    abstract Property<Integer> getMinimumSdk()
+    abstract Property<Integer> getNativeApi()
 
     @Input
     abstract Property<String> getAbi()
@@ -46,7 +46,7 @@ abstract class BuildTermuxApiClient extends DefaultTask {
         execOperations.exec {
             commandLine(command + ["-B", "NDK_PROJECT_PATH=null", "NDK_DEBUG=0",
                 "APP_BUILD_SCRIPT=${buildScript.get().asFile.absolutePath}",
-                "APP_ABI=${abi.get()}", "APP_PLATFORM=android-${minimumSdk.get()}",
+                "APP_ABI=${abi.get()}", "APP_PLATFORM=android-${nativeApi.get()}",
                 "NDK_OUT=${objects.absolutePath}", "NDK_LIBS_OUT=${binaries.absolutePath}"])
         }
         File executable = new File(binaries, "${abi.get()}/termux-api-client")
@@ -59,6 +59,7 @@ abstract class BuildTermuxApiClient extends DefaultTask {
 androidComponents {
     def ndk = sdkComponents.ndkDirectory
     def nativeAbi = rootProject.androidNativeAbi
+    def nativeApiLevel = rootProject.androidNativeApi
     onVariants(selector().all()) { variant ->
         def client = tasks.register("build${variant.name.capitalize()}TermuxApiClient", BuildTermuxApiClient) {
             buildScript.set(layout.projectDirectory.file("src/main/cpp/termux-api/Android.mk"))
@@ -66,7 +67,7 @@ androidComponents {
                 rootProject.layout.projectDirectory.file("gradle/native-common.mk"))
             ndkDirectory.set(ndk)
             ndkRevision.set(android.ndkVersion)
-            minimumSdk.set(variant.minSdk.apiLevel)
+            nativeApi.set(nativeApiLevel)
             abi.set(nativeAbi.name)
             outputDirectory.set(layout.buildDirectory.dir("generated/termux-api/${variant.name}/jniLibs"))
         }
