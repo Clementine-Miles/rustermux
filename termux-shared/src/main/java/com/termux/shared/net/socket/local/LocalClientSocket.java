@@ -81,6 +81,10 @@ public final class LocalClientSocket implements Closeable {
         }
     }
 
+    public boolean isExpired() {
+        return expired;
+    }
+
     public void closeClientSocket() {
         try {
             close();

@@ -103,7 +103,9 @@ public class AmSocketServer {
 
         AmSocketServerRunConfig amSocketServerRunConfig = (AmSocketServerRunConfig) localSocketManager.getLocalSocketRunConfig();
 
-        // Run am command and send its result to the client
+        if (clientSocket.isExpired()) return;
+
+        // A deadline closes the transport. The worker still owns a command once it dispatches.
         StringBuilder stdout = new StringBuilder();
         StringBuilder stderr = new StringBuilder();
         int status = runAmCommand(localSocketManager.getContext(), amCommandArray, stdout, stderr,

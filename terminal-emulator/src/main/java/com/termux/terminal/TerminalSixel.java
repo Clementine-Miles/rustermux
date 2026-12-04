@@ -1,11 +1,9 @@
 package com.termux.terminal;
 
-import android.graphics.Bitmap;
-
 import java.util.Arrays;
 
 /** Incremental Sixel decoder for DCS q ... ST. */
-final class TerminalSixel {
+final class TerminalSixel implements AutoCloseable {
 
     private static final int[] INITIAL_COLORS = {
         0xFF000000, 0xFF3333CC, 0xFFCC2323, 0xFF33CC33, 0xFFCC33CC, 0xFF33CCCC, 0xFFCCCC33, 0xFF777777,
@@ -20,7 +18,7 @@ final class TerminalSixel {
     private final int[] colors = Arrays.copyOf(INITIAL_COLORS, 256);
     private final int[] arguments = new int[5];
 
-    private Bitmap bitmap;
+    private TerminalBitmap.Allocation image;
     private int color = INITIAL_COLORS[0];
     private int column;
     private int row;
@@ -34,8 +32,8 @@ final class TerminalSixel {
         this.client = client;
     }
 
-    Bitmap getBitmap() {
-        return bitmap;
+    TerminalBitmap.Allocation getBitmap() {
+        return image;
     }
 
     int getWidth() {
@@ -139,7 +137,7 @@ final class TerminalSixel {
         int pixels = codePoint - '?';
         for (; column < nextColumn; column++) {
             for (int pixel = 0; pixel < SIXEL_HEIGHT; pixel++) {
-                if ((pixels & (1 << pixel)) != 0) bitmap.setPixel(column, row + pixel, color);
+                if ((pixels & (1 << pixel)) != 0) image.bitmap.setPixel(column, row + pixel, color);
             }
         }
         width = Math.max(width, nextColumn);
@@ -149,18 +147,30 @@ final class TerminalSixel {
 
     private boolean ensureBitmap(int minimumWidth, int minimumHeight) {
         if (!TerminalBitmap.canAllocate(minimumWidth, minimumHeight)) return false;
-        int oldWidth = bitmap == null ? 0 : bitmap.getWidth();
-        int oldHeight = bitmap == null ? 0 : bitmap.getHeight();
+        int oldWidth = image == null ? 0 : image.bitmap.getWidth();
+        int oldHeight = image == null ? 0 : image.bitmap.getHeight();
         if (oldWidth >= minimumWidth && oldHeight >= minimumHeight) return true;
 
+        int exactWidth = Math.max(oldWidth, minimumWidth);
+        int exactHeight = Math.max(oldHeight, minimumHeight);
         int newWidth = grownDimension(oldWidth, minimumWidth);
         int newHeight = grownDimension(oldHeight, minimumHeight);
-        if (!TerminalBitmap.canAllocate(newWidth, newHeight)) {
-            newWidth = Math.max(oldWidth, minimumWidth);
-            newHeight = Math.max(oldHeight, minimumHeight);
+        TerminalBitmap.Allocation replacement = TerminalBitmap.resize(client, image, newWidth, newHeight);
+        if (replacement == null && (newWidth != exactWidth || newHeight != exactHeight)) {
+            replacement = TerminalBitmap.resize(client, image, exactWidth, exactHeight);
         }
-        bitmap = TerminalBitmap.resize(client, bitmap, newWidth, newHeight);
-        return bitmap != null;
+        if (replacement == null) return false;
+        close();
+        image = replacement;
+        return true;
+    }
+
+    @Override
+    public void close() {
+        if (image != null) {
+            image.close();
+            image = null;
+        }
     }
 
     private static int grownDimension(int oldSize, int minimumSize) {

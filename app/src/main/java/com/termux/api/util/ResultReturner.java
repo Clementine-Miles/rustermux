@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.net.LocalSocketAddress.Namespace;
+import android.os.CancellationSignal;
 import android.os.Process;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -23,6 +24,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -34,7 +36,8 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
 
 /** Returns one response over the calling command's authenticated Unix sockets. */
 public final class ResultReturner {
@@ -53,6 +56,7 @@ public final class ResultReturner {
         task -> new Thread(task, "rustermux-api-deadline"));
     private static final Set<String> ACTIVE = new HashSet<>();
     private static final Set<String> RECENT = new LinkedHashSet<>();
+    private static int activeTransfers; // Guarded by ACTIVE
 
     static {
         DEADLINES.setRemoveOnCancelPolicy(true);
@@ -168,20 +172,36 @@ public final class ResultReturner {
         returnData(caller, intent, result, false);
     }
 
-    public static void returnTransferData(Intent intent, ResultWriter result, Runnable onFinished) {
-        returnData(null, intent, result, false, onFinished);
+    /**
+     * Runs a foreground transfer. The callback runs after the worker closes its resources,
+     * or immediately if the request cannot be admitted.
+     */
+    public static void returnTransferData(Intent intent, ResultWriter result, Runnable onWorkerFinished) {
+        returnTransferData(intent, result, null, onWorkerFinished);
+    }
+
+    /** Cancels a pending provider open when the response deadline expires. */
+    public static void returnTransferData(Intent intent, ResultWriter result, CancellationSignal providerOpen,
+                                          Runnable onWorkerFinished) {
+        returnData(null, intent, result, false, providerOpen, onWorkerFinished);
+    }
+
+    public static int activeTransfers() {
+        synchronized (ACTIVE) {
+            return activeTransfers;
+        }
     }
 
     private static void returnData(Object caller, Intent intent, ResultWriter result, boolean errorResult) {
-        returnData(caller, intent, result, errorResult, null);
+        returnData(caller, intent, result, errorResult, null, null);
     }
 
     private static void returnData(Object caller, Intent intent, ResultWriter result, boolean errorResult,
-                                   Runnable onFinished) {
+                                   CancellationSignal providerOpen, Runnable onWorkerFinished) {
         Activity activity = caller instanceof Activity ? (Activity) caller : null;
         if (!hasOutputSocket(intent)) {
             if (activity != null) activity.finish();
-            if (onFinished != null) onFinished.run();
+            if (onWorkerFinished != null) onWorkerFinished.run();
             return;
         }
         String endpoint = intent.getStringExtra(OUTPUT_SOCKET);
@@ -190,70 +210,122 @@ public final class ResultReturner {
             claimed = !RECENT.contains(endpoint) && ACTIVE.add(endpoint);
         }
         if (!claimed) {
-            if (onFinished != null) onFinished.run();
+            if (onWorkerFinished != null) onWorkerFinished.run();
             return;
         }
         BroadcastReceiver receiver = caller instanceof BroadcastReceiver ? (BroadcastReceiver) caller : null;
         boolean ordered = receiver != null && receiver.isOrderedBroadcast();
+        int timeoutSeconds = receiver != null ? BROADCAST_SECONDS : ACTIVITY_SECONDS;
         BroadcastReceiver.PendingResult pending = receiver == null ? null : receiver.goAsync();
-        AtomicBoolean finished = new AtomicBoolean();
-        java.util.function.IntConsumer complete = status -> {
-            if (!finished.compareAndSet(false, true)) return;
+        WeakReference<Activity> activityRef = new WeakReference<>(activity);
+        IntConsumer reportResult = status -> {
             if (pending != null) {
                 try {
                     if (ordered) pending.setResultCode(status);
                 } finally {
                     pending.finish();
                 }
-            } else if (activity != null) {
-                activity.runOnUiThread(() -> {
-                    activity.setResult(status);
-                    activity.finish();
+            } else {
+                Activity current = activityRef.get();
+                if (current != null) current.runOnUiThread(() -> {
+                    Activity visible = activityRef.get();
+                    if (visible != null && !visible.isDestroyed()) {
+                        visible.setResult(status);
+                        visible.finish();
+                    }
                 });
-            } else if (onFinished != null) {
-                onFinished.run();
             }
         };
+        ResponseCompletion completion = new ResponseCompletion(reportResult,
+            () -> finishResponse(endpoint, onWorkerFinished, true));
 
         try {
-            RESPONSES.execute(() -> {
-                ResponseSockets sockets = new ResponseSockets();
-                ScheduledFuture<?> deadline = null;
-                int status = 1;
-                try {
-                    deadline = DEADLINES.schedule(() -> {
-                        try {
-                            sockets.abort();
-                        } finally {
-                            complete.accept(1);
-                        }
-                    }, receiver != null ? BROADCAST_SECONDS : ACTIVITY_SECONDS, TimeUnit.SECONDS);
-                    sendResponse(intent, result, sockets);
-                    status = errorResult ? 1 : 0;
-                } catch (Exception exception) {
-                    Logger.logError(LOG_TAG, "API response failed: " + exception.getClass().getSimpleName());
-                } finally {
-                    try {
-                        sendStatus(intent, status, sockets);
-                    } finally {
-                        if (deadline != null) deadline.cancel(false);
-                        forgetEndpoint(endpoint);
-                        complete.accept(status);
-                    }
-                }
-            });
+            // Hold the accounting lock until execute() accepts the worker. An immediate
+            // worker exit can only decrement the count after admission is recorded here.
+            synchronized (ACTIVE) {
+                RESPONSES.execute(() -> runResponse(intent, result, errorResult, providerOpen,
+                    timeoutSeconds, completion));
+                if (onWorkerFinished != null) activeTransfers++;
+            }
         } catch (RejectedExecutionException saturated) {
-            forgetEndpoint(endpoint);
             Logger.logWarn(LOG_TAG, "API response capacity exhausted");
-            complete.accept(1);
+            try {
+                reportResult.accept(1);
+            } finally {
+                finishResponse(endpoint, onWorkerFinished, false);
+            }
         }
     }
 
-    private static void forgetEndpoint(String endpoint) {
+    private static void runResponse(Intent intent, ResultWriter result, boolean errorResult,
+                                    CancellationSignal providerOpen, int timeoutSeconds,
+                                    ResponseCompletion completion) {
+        ResponseSockets sockets = new ResponseSockets();
+        ScheduledFuture<?> deadline = null;
+        int status = 1;
+        try {
+            deadline = DEADLINES.schedule(() -> {
+                try {
+                    sockets.abort();
+                } finally {
+                    try {
+                        completion.deadlineExpired();
+                    } finally {
+                        if (providerOpen != null) providerOpen.cancel();
+                    }
+                }
+            }, timeoutSeconds, TimeUnit.SECONDS);
+            sendResponse(intent, result, sockets);
+            status = errorResult ? 1 : 0;
+        } catch (Exception exception) {
+            Logger.logError(LOG_TAG, "API response failed: " + exception.getClass().getSimpleName());
+        } finally {
+            try {
+                sendStatus(intent, status, sockets);
+            } finally {
+                if (deadline != null) deadline.cancel(false);
+                completion.workerExited(status);
+            }
+        }
+    }
+
+    private static void finishResponse(String endpoint, Runnable onWorkerFinished, boolean admitted) {
         synchronized (ACTIVE) {
             ACTIVE.remove(endpoint);
             RECENT.add(endpoint);
             if (RECENT.size() > 256) RECENT.remove(RECENT.iterator().next());
+            if (admitted && onWorkerFinished != null) activeTransfers--;
+        }
+        if (onWorkerFinished != null) onWorkerFinished.run();
+    }
+
+    /** Lifecycle reporting may precede resource release when the deadline wins. */
+    static final class ResponseCompletion {
+        private static final int RUNNING = 0;
+        private static final int DEADLINE_EXPIRED = 1;
+        private static final int WORKER_EXITED = 2;
+
+        private final AtomicInteger state = new AtomicInteger(RUNNING);
+        private final IntConsumer reportResult;
+        private final Runnable releaseWorker;
+
+        ResponseCompletion(IntConsumer reportResult, Runnable releaseWorker) {
+            this.reportResult = reportResult;
+            this.releaseWorker = releaseWorker;
+        }
+
+        void deadlineExpired() {
+            if (state.compareAndSet(RUNNING, DEADLINE_EXPIRED)) reportResult.accept(1);
+        }
+
+        void workerExited(int status) {
+            int previous = state.getAndSet(WORKER_EXITED);
+            if (previous == WORKER_EXITED) return;
+            try {
+                if (previous == RUNNING) reportResult.accept(status);
+            } finally {
+                releaseWorker.run();
+            }
         }
     }
 
@@ -262,15 +334,21 @@ public final class ResultReturner {
         private final Set<LocalSocket> opened = new HashSet<>();
         private boolean aborted;
 
-        synchronized LocalSocket add() throws IOException {
+        synchronized void checkDeadline() throws IOException {
             if (aborted) throw new IOException("API response deadline exceeded");
+        }
+
+        synchronized LocalSocket add() throws IOException {
+            checkDeadline();
             LocalSocket socket = new LocalSocket();
             opened.add(socket);
             return socket;
         }
 
-        synchronized void close(LocalSocket socket) throws IOException {
-            opened.remove(socket);
+        void close(LocalSocket socket) throws IOException {
+            synchronized (this) {
+                opened.remove(socket);
+            }
             socket.close();
         }
 
@@ -357,6 +435,7 @@ public final class ResultReturner {
                 throw new IOException("Unexpected UID for API socket");
             }
             socket.setSoTimeout(SOCKET_TIMEOUT_MILLIS);
+            sockets.checkDeadline();
             verified = true;
             return socket;
         } finally {

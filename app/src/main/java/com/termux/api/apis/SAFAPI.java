@@ -6,9 +6,11 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.FileUtils;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
@@ -184,40 +186,46 @@ public final class SAFAPI {
     }
 
     /** Long transfers run under the existing foreground service without an async broadcast. */
-    public static void runTransfer(Context context, Intent intent, Runnable onFinished) {
+    public static void runTransfer(Context context, Intent intent, Runnable onWorkerFinished) {
         try {
             Uri uri = documentUri(intent, "uri", false);
-            ContentResolver resolver = context.getContentResolver();
-            switch (intent.getStringExtra("safmethod")) {
-                case "readDocument":
-                    ResultReturner.returnTransferData(intent, new ResultReturner.BinaryOutput() {
-                        @Override
-                        public void writeResult(OutputStream out) throws IOException {
-                            try (InputStream input = resolver.openInputStream(uri)) {
-                                if (input == null) throw new IOException("Document provider did not open the file");
-                                FileUtils.copy(input, out);
-                            }
+            ContentResolver resolver = context.getApplicationContext().getContentResolver();
+            CancellationSignal providerOpen = new CancellationSignal();
+            String method = intent.getStringExtra("safmethod");
+            if ("readDocument".equals(method)) {
+                ResultReturner.returnTransferData(intent, new ResultReturner.BinaryOutput() {
+                    @Override
+                    public void writeResult(OutputStream out) throws IOException {
+                        try (AssetFileDescriptor asset = openDocument(resolver, uri, "r", providerOpen);
+                             InputStream input = asset.createInputStream()) {
+                            FileUtils.copy(input, out);
                         }
-                    }, onFinished);
-                    return;
-                case "writeDocument":
-                    ResultReturner.returnTransferData(intent, new ResultReturner.WithInput() {
-                        @Override
-                        public void writeResult(PrintWriter unused) throws IOException {
-                            try (OutputStream output = resolver.openOutputStream(uri, "rwt")) {
-                                if (output == null) throw new IOException("Document provider did not open the file for writing");
-                                FileUtils.copy(in, output);
-                            }
+                    }
+                }, providerOpen, onWorkerFinished);
+            } else if ("writeDocument".equals(method)) {
+                ResultReturner.returnTransferData(intent, new ResultReturner.WithInput() {
+                    @Override
+                    public void writeResult(PrintWriter unused) throws IOException {
+                        try (AssetFileDescriptor asset = openDocument(resolver, uri, "rwt", providerOpen);
+                             OutputStream output = asset.createOutputStream()) {
+                            FileUtils.copy(in, output);
                         }
-                    }, onFinished);
-                    return;
-                default:
-                    throw new IllegalArgumentException("Unsupported SAF transfer");
+                    }
+                }, providerOpen, onWorkerFinished);
+            } else {
+                throw new IllegalArgumentException("Unsupported SAF transfer");
             }
         } catch (IllegalArgumentException failure) {
             // The existing transport reports binary failures through status only.
-            ResultReturner.returnTransferData(intent, out -> { throw new IOException(failure); }, onFinished);
+            ResultReturner.returnTransferData(intent, out -> { throw new IOException(failure); }, onWorkerFinished);
         }
+    }
+
+    private static AssetFileDescriptor openDocument(ContentResolver resolver, Uri uri, String mode,
+                                                    CancellationSignal providerOpen) throws IOException {
+        AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, mode, providerOpen);
+        if (asset == null) throw new IOException("Document provider did not open the file");
+        return asset;
     }
 
     private static void listDirectory(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri parent) {

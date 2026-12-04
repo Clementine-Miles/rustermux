@@ -50,6 +50,11 @@ import com.termux.process.ProcessLaunchException;
 import com.termux.process.PtyProcess;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +88,8 @@ public final class TermuxService extends Service {
 
     public static final int MAX_SESSIONS = 8;
     private static final InteractiveProcessBudget INTERACTIVE_PROCESSES = new InteractiveProcessBudget(MAX_SESSIONS);
+    private static final ThreadPoolExecutor TEMP_CLEANUP = new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS,
+        new SynchronousQueue<>(), work -> new Thread(work, "Userland temporary file cleanup"));
     private static final int INITIAL_COLUMNS = 80;
     private static final int INITIAL_ROWS = 24;
 
@@ -156,10 +163,7 @@ public final class TermuxService extends Service {
                         break;
                     }
                     activeSafTransfers++;
-                    SAFAPI.runTransfer(this, intent, () -> mHandler.post(() -> {
-                        activeSafTransfers--;
-                        updateNotification();
-                    }));
+                    SAFAPI.runTransfer(getApplicationContext(), intent, safWorkerCompletion());
                     updateNotification();
                     break;
                 case TERMUX_SERVICE.ACTION_SERVICE_EXECUTE:
@@ -182,8 +186,7 @@ public final class TermuxService extends Service {
         Logger.logVerbose(LOG_TAG, "onDestroy");
 
         config.removeObserver(configObserver);
-        if (INTERACTIVE_PROCESSES.isIdle() && tasks.isEmpty() && activeSafTransfers == 0 && hasInitializedPrefix())
-            TermuxShellUtils.cleanTemporaryFilesOnExit(config.snapshot().get(ConfigKeys.TMP_CLEANUP_DAYS));
+        scheduleTemporaryCleanup(config.snapshot().get(ConfigKeys.TMP_CLEANUP_DAYS));
 
         actionReleaseWakeLock(false);
         if (!mWantsToStop) {
@@ -195,6 +198,35 @@ public final class TermuxService extends Service {
         detachActivity(activityClient);
         runStopForeground();
         super.onDestroy();
+    }
+
+    private static void scheduleTemporaryCleanup(int days) {
+        if (days < 0 || !allProcessWorkIdle()) return;
+        try {
+            TEMP_CLEANUP.execute(() -> {
+                if (allProcessWorkIdle() && hasInitializedPrefix())
+                    TermuxShellUtils.cleanTemporaryFilesOnExit(days);
+            });
+        } catch (RejectedExecutionException alreadyCleaning) {
+            Logger.logDebug(LOG_TAG, "Temporary file cleanup already scheduled");
+        }
+    }
+
+    private static boolean allProcessWorkIdle() {
+        return INTERACTIVE_PROCESSES.isIdle() && AppShell.activeCount() == 0 &&
+            ResultReturner.activeTransfers() == 0;
+    }
+
+    private Runnable safWorkerCompletion() {
+        WeakReference<TermuxService> owner = new WeakReference<>(this);
+        Handler main = mHandler;
+        return () -> main.post(() -> {
+            TermuxService service = owner.get();
+            if (service != null) {
+                service.activeSafTransfers--;
+                service.updateNotification();
+            }
+        });
     }
 
     @Override
@@ -330,7 +362,7 @@ public final class TermuxService extends Service {
             Logger.showToast(this, getString(R.string.msg_max_terminals_reached), true);
     }
 
-    private boolean hasInitializedPrefix() {
+    private static boolean hasInitializedPrefix() {
         try {
             return BootstrapInstallation.inspect(TermuxConstants.TERMUX_PREFIX_DIR.toPath())
                 == BootstrapInstallation.State.INITIALIZED;
@@ -342,14 +374,24 @@ public final class TermuxService extends Service {
 
     private void startBackground(ExecutionRequest request) {
         if (mWantsToStop) return;
-        AppShell task = AppShell.launch(this, request, (shell, exitCode, startupFailure) ->
-            mHandler.post(() -> {
-                if (!tasks.remove(shell)) return;
-                if (startupFailure != null) showLaunchFailure(startupFailure);
-                else Logger.logDebug(LOG_TAG, "Background command exited with status " + exitCode);
-                updateNotification();
-            }));
-        tasks.add(task);
+        WeakReference<TermuxService> owner = new WeakReference<>(this);
+        Handler main = mHandler;
+        AppShell task = AppShell.launch(this, request, (shell, exitCode, startupFailure) -> main.post(() -> {
+            TermuxService service = owner.get();
+            if (service != null) service.onBackgroundFinished(shell, exitCode, startupFailure);
+        }));
+        if (task == null) {
+            Logger.showToast(this, getString(R.string.background_process_limit), true);
+        } else {
+            tasks.add(task);
+        }
+        updateNotification();
+    }
+
+    private void onBackgroundFinished(AppShell shell, Integer exitCode, Exception startupFailure) {
+        if (!tasks.remove(shell)) return;
+        if (startupFailure != null) showLaunchFailure(startupFailure);
+        else Logger.logDebug(LOG_TAG, "Background command exited with status " + exitCode);
         updateNotification();
     }
 

@@ -2,6 +2,8 @@ package com.termux.shared.shell.command.runner.app;
 
 import android.content.Context;
 
+import androidx.annotation.Nullable;
+
 import com.termux.shared.shell.command.ExecutionRequest;
 import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
@@ -9,15 +11,18 @@ import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment
 import com.termux.process.LaunchSpec;
 import com.termux.process.NativeProcess;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Owns an independent background command and returns its outcome once. */
 public final class AppShell {
-    private volatile Listener listener;
+    private static final BackgroundWorkers WORKERS = new BackgroundWorkers(4);
+    private final AtomicReference<Listener> listener;
 
     private AppShell(Listener listener) {
-        this.listener = listener;
+        this.listener = new AtomicReference<>(listener);
     }
 
+    @Nullable
     public static AppShell launch(Context context, ExecutionRequest request, Listener listener) {
         if (request.interaction != ExecutionRequest.Interaction.PROCESS ||
             request.privilege != ExecutionRequest.Privilege.APPLICATION) {
@@ -25,8 +30,7 @@ public final class AppShell {
         }
         AppShell shell = new AppShell(listener);
         Context appContext = context.getApplicationContext();
-        new Thread(() -> shell.execute(appContext, request), "background-command").start();
-        return shell;
+        return WORKERS.tryExecute(() -> shell.execute(appContext, request)) ? shell : null;
     }
 
     private void execute(Context context, ExecutionRequest request) {
@@ -45,14 +49,17 @@ public final class AppShell {
     }
 
     private void notifyExit(Integer exitCode, Exception startupFailure) {
-        Listener finished = listener;
-        listener = null;
+        Listener finished = listener.getAndSet(null);
         if (finished != null) finished.onExit(this, exitCode, startupFailure);
     }
 
     /** The detached process may finish without keeping a stopped service alive. */
     public void detach() {
-        listener = null;
+        listener.set(null);
+    }
+
+    public static int activeCount() {
+        return WORKERS.activeCount();
     }
 
     public interface Listener {

@@ -15,6 +15,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 
 /** The server socket for {@link LocalSocketManager}. */
 public class LocalServerSocket implements Closeable {
@@ -28,6 +31,8 @@ public class LocalServerSocket implements Closeable {
     @NonNull protected final LocalSocketRunConfig mLocalSocketRunConfig;
 
     private static final int BACKLOG = 8;
+    // Serialize filesystem listener generations across manager instances within this process.
+    private static final Set<String> OWNED_PATHS = new HashSet<>();
 
     // Access to ownership fields is under this monitor. The listener sees the admission gate.
     private volatile int listeningDescriptor = -1;
@@ -47,6 +52,12 @@ public class LocalServerSocket implements Closeable {
 
     /** Start server by creating server socket. */
     public synchronized Error start() {
+        synchronized (OWNED_PATHS) {
+            return startListener();
+        }
+    }
+
+    private Error startListener() {
         if (isListening()) return null;
         Logger.logDebug(LOG_TAG, "start");
 
@@ -67,6 +78,8 @@ public class LocalServerSocket implements Closeable {
                     throw new IOException("The socket must be inside the app files directory");
                 filesystemPath = new File(parent, requested.getName());
                 path = filesystemPath.toString();
+                if (OWNED_PATHS.contains(path))
+                    throw new IOException("Previous filesystem listener still owns the socket path");
                 if (path.getBytes(StandardCharsets.UTF_8).length >= 108)
                     return LocalSocketErrno.ERRNO_SERVER_SOCKET_PATH_TOO_LONG.getError(mLocalSocketRunConfig.getTitle(), path);
                 Files.createDirectories(parent.toPath());
@@ -79,7 +92,7 @@ public class LocalServerSocket implements Closeable {
                         !sameEntry(previous, socketEntry(path))) {
                         throw new IOException("The existing socket cannot be safely replaced");
                     }
-                    Files.delete(java.nio.file.Path.of(path));
+                    Files.delete(Path.of(path));
                 }
             } catch (IOException | ErrnoException failure) {
                 return startFailure(failure);
@@ -97,6 +110,7 @@ public class LocalServerSocket implements Closeable {
         try {
             if (filesystemPath != null) {
                 ownedPath = filesystemPath;
+                OWNED_PATHS.add(path);
                 ownedEntry = socketEntry(path);
                 if (ownedEntry == null) throw new IOException("The bound socket path disappeared");
             }
@@ -138,20 +152,24 @@ public class LocalServerSocket implements Closeable {
     }
 
     private synchronized void releaseListener(int fd) {
-        listeningDescriptor = -1;
-        int result = LocalSocketManager.closeSocket(fd);
-        if (result < 0) Logger.logError(LOG_TAG, LocalSocketManager.socketError("close listening descriptor", result).getMessage());
-        if (ownedEntry != null) {
-            String path = ownedPath.toString();
-            try {
-                if (sameEntry(ownedEntry, socketEntry(path))) Files.delete(java.nio.file.Path.of(path));
-            } catch (IOException | ErrnoException failure) {
-                Logger.logError(LOG_TAG, "Could not remove listener socket: " + failure.getMessage());
+        synchronized (OWNED_PATHS) {
+            listeningDescriptor = -1;
+            int result = LocalSocketManager.closeSocket(fd);
+            if (result < 0) Logger.logError(LOG_TAG, LocalSocketManager.socketError("close listening descriptor", result).getMessage());
+            if (ownedPath != null) {
+                String path = ownedPath.toString();
+                try {
+                    if (ownedEntry != null && sameEntry(ownedEntry, socketEntry(path))) Files.delete(Path.of(path));
+                } catch (IOException | ErrnoException failure) {
+                    Logger.logError(LOG_TAG, "Could not remove listener socket: " + failure.getMessage());
+                } finally {
+                    OWNED_PATHS.remove(path);
+                }
             }
+            ownedEntry = null;
+            ownedPath = null;
+            ownedDescriptor = -1;
         }
-        ownedEntry = null;
-        ownedPath = null;
-        ownedDescriptor = -1;
     }
 
     private Error startFailure(Exception failure) {
@@ -213,7 +231,8 @@ public class LocalServerSocket implements Closeable {
                 LocalClientSocket clientSocket = new LocalClientSocket(clientFD, peerCred);
                 Logger.logVerbose(LOG_TAG, "Client socket accept for \"" + mLocalSocketRunConfig.getTitle() + "\" server\n" + clientSocket.getLogString());
 
-                // Only allow connection if the peer has the same uid as server app's user id or root user id
+                // Keep compatibility with root-originated clients for the existing bridge
+                // operations. The callback executes them under the app's own identity.
                 if (peerUid != mLocalSocketManager.getContext().getApplicationInfo().uid && peerUid != 0) {
                     mLocalSocketManager.onDisallowedClientConnected(clientSocket,
                         LocalSocketErrno.ERRNO_CLIENT_SOCKET_PEER_UID_DISALLOWED.getError(clientSocket.getPeerCred().getMinimalString(),

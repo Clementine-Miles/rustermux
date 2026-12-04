@@ -586,6 +586,7 @@ public final class TerminalBuffer {
 
 
     void sixelStart() {
+        sixelClear();
         mTerminalSixel = new TerminalSixel(getClient());
     }
 
@@ -596,24 +597,29 @@ public final class TerminalBuffer {
     synchronized int sixelEnd(int x, int y, int cellWidth, int cellHeight) {
         TerminalSixel sixel = mTerminalSixel;
         mTerminalSixel = null;
-        if (sixel == null || !sixel.finish()) return 0;
+        if (sixel == null) return 0;
+        try (sixel) {
+            if (!sixel.finish()) return 0;
+            int threshold = TerminalBitmap.MAX_BUFFER_BITMAP_BYTES / 2;
+            doTerminalBitmapsGC(mRetainedBitmapBytes >= threshold ? 0 : 30000);
+            int bitmapNumber = getFreeTerminalBitmapNum();
+            if (bitmapNumber < 0) return 0;
 
-        int threshold = TerminalBitmap.MAX_BITMAP_BYTES / 2;
-        doTerminalBitmapsGC(mRetainedBitmapBytes >= threshold ? 250 : 30000);
-        int bitmapNumber = getFreeTerminalBitmapNum();
-        if (bitmapNumber < 0) return 0;
+            int availableBytes = TerminalBitmap.MAX_BUFFER_BITMAP_BYTES - mRetainedBitmapBytes;
+            TerminalBitmap bitmap = TerminalBitmap.build(this, bitmapNumber, sixel, x, y, cellWidth, cellHeight, availableBytes);
+            if (bitmap == null) return 0;
 
-        int availableBytes = TerminalBitmap.MAX_BITMAP_BYTES - mRetainedBitmapBytes;
-        TerminalBitmap bitmap = TerminalBitmap.build(this, bitmapNumber, sixel, x, y, cellWidth, cellHeight, availableBytes);
-        if (bitmap == null) return 0;
-
-        mTerminalBitmaps.put(bitmapNumber, bitmap);
-        mRetainedBitmapBytes += bitmap.mBitmap.getByteCount();
-        return bitmap.mScrollLines;
+            mTerminalBitmaps.put(bitmapNumber, bitmap);
+            mRetainedBitmapBytes += bitmap.mBitmap.getAllocationByteCount();
+            return bitmap.mScrollLines;
+        }
     }
 
     void sixelClear() {
-        mTerminalSixel = null;
+        if (mTerminalSixel != null) {
+            mTerminalSixel.close();
+            mTerminalSixel = null;
+        }
     }
 
     private int getFreeTerminalBitmapNum() {
@@ -644,7 +650,7 @@ public final class TerminalBuffer {
         while (bitmaps.hasNext()) {
             Map.Entry<Integer, TerminalBitmap> entry = bitmaps.next();
             if (!visibleIds.contains(entry.getKey())) {
-                mRetainedBitmapBytes -= entry.getValue().mBitmap.getByteCount();
+                mRetainedBitmapBytes -= entry.getValue().mBitmap.getAllocationByteCount();
                 bitmaps.remove();
             }
         }

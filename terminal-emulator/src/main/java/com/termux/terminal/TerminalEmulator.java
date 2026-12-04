@@ -158,7 +158,10 @@ public final class TerminalEmulator {
     public static final int DEFAULT_TERMINAL_TRANSCRIPT_ROWS = 2000;
     public static final int MAX_COLUMNS = 2048;
     public static final int MAX_SCREEN_ROWS = 1024;
-    public static final int MAX_BUFFER_CELLS = 512 * 1024;
+    // Together these bound both screens even when the hidden screen has a different geometry.
+    static final int MAIN_BUFFER_CELL_BUDGET = 128 * 1024;
+    static final int VISIBLE_CELL_BUDGET = 64 * 1024;
+    private static final int ROW_OVERHEAD_CELLS = 4;
 
 
     /* The supported terminal cursor styles. */
@@ -418,15 +421,24 @@ public final class TerminalEmulator {
         }
     }
 
+    public static int maximumRows(int columns) {
+        if (columns < 2 || columns > MAX_COLUMNS) throw new IllegalArgumentException("Invalid terminal width");
+        return Math.min(MAX_SCREEN_ROWS, VISIBLE_CELL_BUDGET / rowCost(columns));
+    }
+
     static void validateDimensions(int columns, int rows, int width, int height) {
-        if (columns < 2 || columns > MAX_COLUMNS || rows < 2 || rows > MAX_SCREEN_ROWS ||
-            (long) columns * rows > MAX_BUFFER_CELLS || width <= 0 || height <= 0) {
+        if (rows < 2 || rows > maximumRows(columns) || width <= 0 || height <= 0) {
             throw new IllegalArgumentException("Invalid terminal geometry: " + columns + " by " + rows);
         }
     }
 
     private int mainBufferRows(int columns, int rows) {
-        return Math.max(rows, Math.min(mRequestedTranscriptRows, MAX_BUFFER_CELLS / columns));
+        return Math.max(rows, Math.min(mRequestedTranscriptRows, MAIN_BUFFER_CELL_BUDGET / rowCost(columns)));
+    }
+
+    private static int rowCost(int columns) {
+        // Include a fixed cost for the row object, arrays and ring slot at narrow geometries.
+        return columns + ROW_OVERHEAD_CELLS;
     }
 
     public void resize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {

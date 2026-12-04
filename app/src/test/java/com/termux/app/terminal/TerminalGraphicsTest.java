@@ -82,6 +82,31 @@ public class TerminalGraphicsTest {
     }
 
     @Test
+    public void activeDecodersShareAProcessBudgetAndReleaseItOnCancellation() {
+        TerminalEmulator first = new TerminalEmulator(new TestOutput(), 8, 4, 8, 12, 100, null);
+        TerminalEmulator second = new TerminalEmulator(new TestOutput(), 8, 4, 8, 12, 100, null);
+        append(first, "\033Pq~\033\\");
+        long firstStyle = first.getScreen().allocateFullLineIfNecessary(
+            first.getScreen().externalToInternalRow(0)).getStyle(0);
+        Bitmap visible = first.getScreen().getSixelBitmap(firstStyle);
+        assertNotNull(visible);
+
+        String growingImage = "\033Pq\"1;1;1800;1800#1~";
+        append(first, growingImage);
+        // A second decode would hold almost 25 MiB while the first is alive.
+        append(second, growingImage + "\033\\X");
+        assertEquals("X", second.getSelectedText(0, 0, 0, 0));
+        assertEquals(visible, first.getScreen().getSixelBitmap(firstStyle));
+
+        append(first, "\030");
+        append(second, "\r" + growingImage + "\033\\Y");
+        long secondStyle = second.getScreen().allocateFullLineIfNecessary(
+            second.getScreen().externalToInternalRow(0)).getStyle(0);
+        assertNotNull(second.getScreen().getSixelBitmap(secondStyle));
+        assertEquals("Y", second.getSelectedText(0, 1, 0, 1));
+    }
+
+    @Test
     public void clipboardAcceptsUtf8AcrossFragmentsPastDefaultOscLimit() {
         TestOutput output = new TestOutput();
         TerminalEmulator terminal = new TerminalEmulator(output, 8, 4, 8, 12, 100, null);
