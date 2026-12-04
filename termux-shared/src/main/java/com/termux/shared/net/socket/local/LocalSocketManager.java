@@ -6,8 +6,17 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.termux.shared.errors.Error;
-import com.termux.shared.jni.models.JniResult;
+import android.system.ErrnoException;
+
+import java.io.IOException;
 import com.termux.shared.logger.Logger;
+
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Manager for an AF_UNIX/SOCK_STREAM local server.
@@ -23,6 +32,15 @@ import com.termux.shared.logger.Logger;
 public class LocalSocketManager {
 
     public static final String LOG_TAG = "LocalSocketManager";
+
+    private static final ThreadPoolExecutor CLIENTS = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
+        new SynchronousQueue<>(), task -> new Thread(task, "activity-manager-client"));
+    private static final ScheduledThreadPoolExecutor DEADLINES = new ScheduledThreadPoolExecutor(1,
+        task -> new Thread(task, "activity-manager-deadlines"));
+
+    static {
+        DEADLINES.setRemoveOnCancelPolicy(true);
+    }
 
     /** The native JNI local socket library. */
     protected static String LOCAL_SOCKET_LIBRARY = "local-socket";
@@ -94,114 +112,10 @@ public class LocalSocketManager {
 
 
 
-    /**
-     * Creates an AF_UNIX/SOCK_STREAM local server socket at {@code path}, with the specified backlog.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param path The path at which to create the socket.
-     *             For a filesystem socket, this must be an absolute path to the socket file.
-     *             For an abstract namespace socket, the first byte must be a null `\0` character.
-     *             Max allowed length is 108 bytes as per sun_path size (UNIX_PATH_MAX) on Linux.
-     * @param backlog The maximum length to which the queue of pending connections for the socket
-     *                may grow. This value may be ignored or may not have one-to-one mapping
-     *                in kernel implementation. Value must be greater than 0.
-     * @return Returns the {@link JniResult}. If server creation was successful, then
-     * {@link JniResult#retval} will be 0 and {@link JniResult#intData} will contain the server socket
-     * fd.
-     */
-    @Nullable
-    public static JniResult createServerSocket(@NonNull String serverTitle, @NonNull byte[] path, int backlog) {
-        return createServerSocketNative(serverTitle, path, backlog);
+    static IOException socketError(String operation, int result) {
+        ErrnoException failure = new ErrnoException(operation, -result);
+        return new IOException(failure.getMessage(), failure);
     }
-
-    /**
-     * Closes the socket with fd.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @return Returns the {@link JniResult}. If closing socket was successful, then
-     * {@link JniResult#retval} will be 0.
-     */
-    @Nullable
-    public static JniResult closeSocket(@NonNull String serverTitle, int fd) {
-        return closeSocketNative(serverTitle, fd);
-    }
-
-    /**
-     * Accepts a connection on the supplied server socket fd.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The server socket fd.
-     * @return Returns the {@link JniResult}. If accepting socket was successful, then
-     * {@link JniResult#retval} will be 0 and {@link JniResult#intData} will contain the client socket
-     * fd.
-     */
-    @Nullable
-    public static JniResult accept(@NonNull String serverTitle, int fd) {
-        return acceptNative(serverTitle, fd);
-    }
-
-    /** Cancel a blocking accept. The listener remains responsible for closing the descriptor. */
-    @Nullable
-    static JniResult stopAccepting(@NonNull String serverTitle, int fd) {
-        return stopAcceptingNative(serverTitle, fd);
-    }
-
-    /** Read one chunk, returning zero bytes on EOF. */
-    @Nullable
-    static JniResult read(@NonNull String serverTitle, int fd, @NonNull byte[] data) {
-        return readNative(serverTitle, fd, data);
-    }
-
-    /** Send the entire reply, or fail with the socket error. */
-    @Nullable
-    static JniResult send(@NonNull String serverTitle, int fd, @NonNull byte[] data) {
-        return sendNative(serverTitle, fd, data);
-    }
-
-    /**
-     * Set receiving (SO_RCVTIMEO) timeout in milliseconds for socket.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @param timeout The timeout value in milliseconds.
-     * @return Returns the {@link JniResult}. If setting timeout was successful, then
-     * {@link JniResult#retval} will be 0.
-     */
-    @Nullable
-    public static JniResult setSocketReadTimeout(@NonNull String serverTitle, int fd, int timeout) {
-        return setSocketReadTimeoutNative(serverTitle, fd, timeout);
-    }
-
-    /**
-     * Set sending (SO_SNDTIMEO) timeout in milliseconds for fd.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @param timeout The timeout value in milliseconds.
-     * @return Returns the {@link JniResult}. If setting timeout was successful, then
-     * {@link JniResult#retval} will be 0.
-     */
-    @Nullable
-    public static JniResult setSocketSendTimeout(@NonNull String serverTitle, int fd, int timeout) {
-        return setSocketSendTimeoutNative(serverTitle, fd, timeout);
-    }
-
-    /**
-     * Get the {@link PeerCred} for the socket.
-     *
-     * @param serverTitle The server title used for logging and errors.
-     * @param fd The socket fd.
-     * @param peerCred The {@link PeerCred} object that should be filled.
-     * @return Returns the {@link JniResult}. If setting timeout was successful, then
-     * {@link JniResult#retval} will be 0.
-     */
-    @Nullable
-    public static JniResult getPeerCred(@NonNull String serverTitle, int fd, PeerCred peerCred) {
-        return getPeerCredNative(serverTitle, fd, peerCred);
-    }
-
-
 
     /** Wrapper for {@link #onError(LocalClientSocket, Error)} for {@code null} {@link LocalClientSocket}. */
     public void onError(@NonNull Error error) {
@@ -218,20 +132,26 @@ public class LocalSocketManager {
         mLocalSocketManagerClient.onDisallowedClientConnected(this, clientSocket, error);
     }
 
-    /** Transfers descriptor ownership to the worker after a successful thread start. */
+    /** Admit at most four clients with no user-space backlog. */
     public void onClientAccepted(@NonNull LocalClientSocket clientSocket) {
-        Thread thread = new Thread(() -> {
-            try {
-                mLocalSocketManagerClient.onClientAccepted(this, clientSocket);
-            } finally {
-                clientSocket.closeClientSocket();
-            }
-        }, "activity-manager-client");
-        thread.setUncaughtExceptionHandler(getLocalSocketManagerClientThreadUEH());
-        thread.start();
+        try {
+            CLIENTS.execute(() -> {
+                ScheduledFuture<?> expiry = null;
+                try {
+                    expiry = DEADLINES.schedule(clientSocket::expire, LocalClientSocket.TIMEOUT_MILLIS,
+                        TimeUnit.MILLISECONDS);
+                    mLocalSocketManagerClient.onClientAccepted(this, clientSocket);
+                } catch (RuntimeException failure) {
+                    mLocalSocketManagerClientThreadUEH.uncaughtException(Thread.currentThread(), failure);
+                } finally {
+                    if (expiry != null) expiry.cancel(false);
+                    clientSocket.closeClientSocket();
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            clientSocket.closeClientSocket();
+        }
     }
-
-
 
     /** Get {@link #mContext}. */
     public Context getContext() {
@@ -298,22 +218,16 @@ public class LocalSocketManager {
         return logString.toString();
     }
 
-    @Nullable private static native JniResult createServerSocketNative(@NonNull String serverTitle, @NonNull byte[] path, int backlog);
+    /** True only when a nonblocking connect to an existing pathname was refused. */
+    static native boolean isStaleFilesystemSocket(byte[] path);
 
-    @Nullable private static native JniResult closeSocketNative(@NonNull String serverTitle, int fd);
-
-    @Nullable private static native JniResult acceptNative(@NonNull String serverTitle, int fd);
-
-    @Nullable private static native JniResult readNative(@NonNull String serverTitle, int fd, @NonNull byte[] data);
-
-    @Nullable private static native JniResult sendNative(@NonNull String serverTitle, int fd, @NonNull byte[] data);
-
-    @Nullable private static native JniResult stopAcceptingNative(@NonNull String serverTitle, int fd);
-
-    private static native JniResult setSocketReadTimeoutNative(@NonNull String serverTitle, int fd, int timeout);
-
-    @Nullable private static native JniResult setSocketSendTimeoutNative(@NonNull String serverTitle, int fd, int timeout);
-
-    @Nullable private static native JniResult getPeerCredNative(@NonNull String serverTitle, int fd, PeerCred peerCred);
-
+    // Nonnegative results are owned descriptors, byte counts or zero. Negative results are -errno.
+    static native int createServerSocket(byte[] path, int backlog);
+    static native int closeSocket(int fd);
+    static native int accept(int fd);
+    static native int read(int fd, byte[] data);
+    static native int send(int fd, byte[] data);
+    static native int shutdownSocket(int fd);
+    static native int setTimeouts(int fd, int milliseconds);
+    static native int readPeerCredentials(int fd, int[] credentials);
 }

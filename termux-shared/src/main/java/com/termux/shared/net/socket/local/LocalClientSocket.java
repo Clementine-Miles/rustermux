@@ -1,30 +1,26 @@
 package com.termux.shared.net.socket.local;
 
-import com.termux.shared.errors.Error;
-import com.termux.shared.jni.models.JniResult;
 import com.termux.shared.logger.Logger;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 /** An accepted Activity Manager socket owns one request and one reply. */
 public final class LocalClientSocket implements Closeable {
     private static final String LOG_TAG = "LocalClientSocket";
-    private static final int TIMEOUT_MILLIS = 10_000;
+    static final int TIMEOUT_MILLIS = 10_000;
     // Android Binder does not support transactions larger than its 1 MiB process buffer.
     private static final int MAX_REQUEST_BYTES = 1024 * 1024;
 
-    private final String title;
-    private final String logTitle;
     private final PeerCred peerCred;
+    private final Object descriptorLock = new Object();
     private int descriptor;
+    private volatile boolean expired;
 
-    LocalClientSocket(LocalSocketManager manager, int descriptor, PeerCred peerCred) {
-        LocalSocketRunConfig config = manager.getLocalSocketRunConfig();
-        title = config.getTitle();
-        logTitle = config.getLogTitle() + " (client)";
+    LocalClientSocket(int descriptor, PeerCred peerCred) {
         this.descriptor = descriptor;
         this.peerCred = peerCred;
     }
@@ -33,29 +29,19 @@ public final class LocalClientSocket implements Closeable {
         return peerCred;
     }
 
-    synchronized Error configureTimeouts() {
-        JniResult read = LocalSocketManager.setSocketReadTimeout(logTitle, descriptor, TIMEOUT_MILLIS);
-        if (read == null || read.retval != 0) {
-            return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_READ_TIMEOUT_FAILED.getError(
-                JniResult.asIOException("set client socket read timeout failed", read), title,
-                TIMEOUT_MILLIS, JniResult.getErrorString(read));
-        }
-        JniResult write = LocalSocketManager.setSocketSendTimeout(logTitle, descriptor, TIMEOUT_MILLIS);
-        if (write == null || write.retval != 0) {
-            return LocalSocketErrno.ERRNO_SET_CLIENT_SOCKET_SEND_TIMEOUT_FAILED.getError(
-                JniResult.asIOException("set client socket send timeout failed", write), title,
-                TIMEOUT_MILLIS, JniResult.getErrorString(write));
-        }
-        return null;
+    synchronized void configureTimeouts() throws IOException {
+        int result = LocalSocketManager.setTimeouts(descriptor, TIMEOUT_MILLIS);
+        if (result < 0) throw LocalSocketManager.socketError("set client socket timeouts", result);
     }
 
     /** Read to the legacy NUL terminator or EOF without waiting for a full native buffer. */
     public synchronized String readRequest() throws IOException {
         ensureOpen();
         return readRequest(chunk -> {
-            JniResult result = LocalSocketManager.read(logTitle, descriptor, chunk);
-            if (result == null || result.retval != 0) throw JniResult.asIOException("read socket request", result);
-            return result.intData;
+            int read = LocalSocketManager.read(descriptor, chunk);
+            if (expired) throw new IOException("Activity Manager request deadline exceeded");
+            if (read < 0) throw LocalSocketManager.socketError("read socket request", read);
+            return read;
         });
     }
 
@@ -77,13 +63,22 @@ public final class LocalClientSocket implements Closeable {
             request.write(chunk, 0, end);
             if (end < count) break;
         }
-        return request.toString(StandardCharsets.UTF_8);
+        // The first NUL ends the request. Any trailing bytes are ignored, as with legacy clients.
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(request.toByteArray())).toString();
     }
 
     public synchronized void writeReply(String reply) throws IOException {
         ensureOpen();
-        JniResult result = LocalSocketManager.send(logTitle, descriptor, reply.getBytes(StandardCharsets.UTF_8));
-        if (result == null || result.retval != 0) throw JniResult.asIOException("write socket reply", result);
+        int result = LocalSocketManager.send(descriptor, reply.getBytes(StandardCharsets.UTF_8));
+        if (result < 0) throw LocalSocketManager.socketError("write socket reply", result);
+    }
+
+    /** Wake active I/O at the wall-clock deadline. Only the worker closes the descriptor. */
+    void expire() {
+        synchronized (descriptorLock) {
+            expired = true;
+            if (descriptor >= 0) LocalSocketManager.shutdownSocket(descriptor);
+        }
     }
 
     public void closeClientSocket() {
@@ -94,22 +89,25 @@ public final class LocalClientSocket implements Closeable {
         }
     }
 
-    static void closeClientSocket(LocalSocketManager manager, int descriptor) {
-        new LocalClientSocket(manager, descriptor, new PeerCred()).closeClientSocket();
+    static void closeUnownedDescriptor(int descriptor) {
+        int result = LocalSocketManager.closeSocket(descriptor);
+        if (result < 0) Logger.logError(LOG_TAG, LocalSocketManager.socketError("close rejected socket", result).getMessage());
     }
 
     @Override
     public synchronized void close() throws IOException {
-        if (descriptor < 0) return;
-        int closing = descriptor;
-        // Linux consumes the descriptor even when close reports most failures.
-        descriptor = -1;
-        JniResult result = LocalSocketManager.closeSocket(logTitle, closing);
-        if (result == null || result.retval != 0) throw JniResult.asIOException("close client socket", result);
+        synchronized (descriptorLock) {
+            if (descriptor < 0) return;
+            int closing = descriptor;
+            // Linux consumes the descriptor even when close reports most failures.
+            descriptor = -1;
+            int result = LocalSocketManager.closeSocket(closing);
+            if (result < 0) throw LocalSocketManager.socketError("close client socket", result);
+        }
     }
 
     private void ensureOpen() throws IOException {
-        if (descriptor < 0) throw new IOException("Client socket is closed");
+        if (descriptor < 0 || expired) throw new IOException("Client socket is closed or expired");
     }
 
     public synchronized String getLogString() {

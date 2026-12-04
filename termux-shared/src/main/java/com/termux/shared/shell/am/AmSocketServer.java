@@ -25,9 +25,9 @@ import com.termux.shared.shell.ArgumentTokenizer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -90,14 +90,11 @@ public class AmSocketServer {
             return;
         }
 
-        Logger.logVerbose(LOG_TAG, "am command received from peer " + clientSocket.getPeerCred().getMinimalString() +
-            "\nam command: `" + amCommandString + "`");
-
         // Parse am command string and convert it to a list of arguments
         List<String> amCommandList = new ArrayList<>();
         Error error = parseAmCommand(amCommandString, amCommandList);
         if (error != null) {
-            sendResultToClient(localSocketManager, clientSocket, 1, null, error.toString());
+            sendResultToClient(localSocketManager, clientSocket, 1, null, "Malformed Activity Manager arguments");
             return;
         }
 
@@ -202,9 +199,9 @@ public class AmSocketServer {
                                      String[] amCommandArray,
                                      @NonNull StringBuilder stdout, @NonNull StringBuilder stderr,
                                      boolean checkDisplayOverAppsPermission) {
-        try (ByteArrayOutputStream stdoutByteStream = new ByteArrayOutputStream();
+        try (BoundedOutput stdoutByteStream = new BoundedOutput();
              PrintStream stdoutPrintStream = new PrintStream(stdoutByteStream, false, StandardCharsets.UTF_8);
-             ByteArrayOutputStream stderrByteStream = new ByteArrayOutputStream();
+             BoundedOutput stderrByteStream = new BoundedOutput();
              PrintStream stderrPrintStream = new PrintStream(stderrByteStream, false, StandardCharsets.UTF_8)) {
 
             if (checkDisplayOverAppsPermission && amCommandArray.length >= 1 &&
@@ -217,6 +214,11 @@ public class AmSocketServer {
             int status = new Am(stdoutPrintStream, stderrPrintStream,
                 (Application) context.getApplicationContext()).run(amCommandArray);
 
+            if (stdoutByteStream.overflow || stderrByteStream.overflow) {
+                stderr.append("Activity Manager output exceeded 256 KiB per stream");
+                return 1;
+            }
+
             // Set stdout to value set by am command in stdoutPrintStream
             stdoutPrintStream.flush();
             stdout.append(stdoutByteStream.toString(StandardCharsets.UTF_8));
@@ -226,8 +228,7 @@ public class AmSocketServer {
             stderr.append(stderrByteStream.toString(StandardCharsets.UTF_8));
             return status;
         } catch (Exception e) {
-            stderr.append(AmSocketServerErrno.ERRNO_RUN_AM_COMMAND_FAILED_WITH_EXCEPTION.getError(
-                e, Arrays.toString(amCommandArray), e.getMessage()));
+            stderr.append("Activity Manager command failed (").append(e.getClass().getSimpleName()).append(')');
             return 1;
         }
     }
@@ -235,6 +236,28 @@ public class AmSocketServer {
 
 
 
+
+    private static final class BoundedOutput extends OutputStream {
+        private static final int LIMIT = 256 * 1024;
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private boolean overflow;
+
+        @Override
+        public void write(int value) {
+            if (bytes.size() == LIMIT) overflow = true;
+            else bytes.write(value);
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int count) {
+            if (count > LIMIT - bytes.size()) overflow = true;
+            if (!overflow) bytes.write(data, offset, count);
+        }
+
+        String toString(java.nio.charset.Charset encoding) {
+            return bytes.toString(encoding);
+        }
+    }
 
     /** Implementation for {@link ILocalSocketManager} for {@link AmSocketServer}. */
     public abstract static class AmSocketServerClient extends LocalSocketManagerClientBase {

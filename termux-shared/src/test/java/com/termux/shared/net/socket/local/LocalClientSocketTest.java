@@ -33,6 +33,19 @@ public class LocalClientSocketTest {
     }
 
     @Test
+    public void rejectsMalformedUtf8BeforeTheTerminator() {
+        var input = new ByteArrayInputStream(new byte[]{(byte) 0xc2, 0, 'x'});
+        assertThrows(IOException.class, () ->
+            LocalClientSocket.readRequest(chunk -> Math.max(input.read(chunk), 0)));
+    }
+
+    @Test
+    public void ignoresBytesFollowingTheFirstTerminator() throws IOException {
+        var input = new ByteArrayInputStream(new byte[]{'x', 0, (byte) 0xff});
+        assertEquals("x", LocalClientSocket.readRequest(chunk -> Math.max(input.read(chunk), 0)));
+    }
+
+    @Test
     public void rejectsRequestsAboveTheBinderBudget() {
         assertThrows(IOException.class, () -> LocalClientSocket.readRequest(chunk -> {
             Arrays.fill(chunk, (byte) 'a');
