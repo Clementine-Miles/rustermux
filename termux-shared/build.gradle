@@ -21,6 +21,7 @@ android {
 dependencies {
     compileOnly libs.androidx.annotation
     implementation project(":terminal-emulator")
+    api project(":process-core")
 
     implementation libs.tomlj
     testImplementation libs.junit4

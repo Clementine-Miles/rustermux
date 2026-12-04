@@ -292,7 +292,7 @@ static jint spawn_process(JNIEnv *env, jbyteArray command, jbyteArray cwd,
     return status;
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
+JNIEXPORT jint JNICALL Java_com_termux_process_JNI_spawn(
         JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
         jobjectArray args, jobjectArray environment, jintArray result, jint rows, jint columns,
         jint cell_width, jint cell_height)
@@ -305,20 +305,20 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
     return spawn_process(env, command, cwd, args, environment, result, &size);
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawnWithoutTerminal(
+JNIEXPORT jint JNICALL Java_com_termux_process_JNI_spawnWithoutTerminal(
         JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
         jobjectArray args, jobjectArray environment, jintArray result)
 {
     return spawn_process(env, command, cwd, args, environment, result, NULL);
 }
 
-JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_closeMaster(
+JNIEXPORT void JNICALL Java_com_termux_process_JNI_closeMaster(
         JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd)
 {
     close(fd);
 }
 
-JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(
+JNIEXPORT void JNICALL Java_com_termux_process_JNI_setPtyWindowSize(
         JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd,
         jint rows, jint cols, jint cell_width, jint cell_height)
 {
@@ -330,28 +330,44 @@ JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(
     ioctl(fd, TIOCSWINSZ, &size);
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_observeExit(
+JNIEXPORT jint JNICALL Java_com_termux_process_JNI_observeExit(
         JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid)
 {
+    if (pid <= 0) return -EINVAL;
     siginfo_t status;
     int result;
     do {
         result = waitid(P_PID, (id_t) pid, &status, WEXITED | WNOWAIT);
     } while (result < 0 && errno == EINTR);
-    return result == 0 ? 0 : errno;
+    return result == 0 ? 0 : -errno;
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_reap(
-        JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid)
+JNIEXPORT jint JNICALL Java_com_termux_process_JNI_reap(
+        JNIEnv *env, jclass TERMUX_UNUSED(clazz), jint pid, jintArray output)
 {
+    if (pid <= 0 || output == NULL || (*env)->GetArrayLength(env, output) < 1) return -EINVAL;
     int status;
     pid_t result;
     do {
         result = waitpid(pid, &status, 0);
     } while (result < 0 && errno == EINTR);
 
-    if (result < 0) return INT32_MIN;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return -WTERMSIG(status);
-    return INT32_MIN;
+    if (result < 0) return -errno;
+    jint exit_status;
+    if (WIFEXITED(status)) {
+        exit_status = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        exit_status = -WTERMSIG(status);
+    } else {
+        return -EIO;
+    }
+    (*env)->SetIntArrayRegion(env, output, 0, 1, &exit_status);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_process_JNI_signal(
+        JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint pid, jint signal)
+{
+    if (pid <= 0) return -EINVAL;
+    return kill(pid, signal) == 0 ? 0 : -errno;
 }

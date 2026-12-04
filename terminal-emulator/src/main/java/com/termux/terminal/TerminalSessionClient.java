@@ -14,6 +14,8 @@ public interface TerminalSessionClient {
 
     void onTitleChanged(@NonNull TerminalSession changedSession);
 
+    default void onSessionTransportClosed(@NonNull TerminalSession session) {}
+
     void onSessionFinished(@NonNull TerminalSession finishedSession);
 
     void onCopyTextToClipboard(@NonNull TerminalSession session, String text);

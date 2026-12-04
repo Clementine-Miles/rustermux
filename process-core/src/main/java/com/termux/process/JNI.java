@@ -1,6 +1,6 @@
-package com.termux.terminal;
+package com.termux.process;
 
-/** Native ownership operations for PTY subprocesses. */
+/** Native process primitives. Result fields transfer only on success. */
 final class JNI {
 
     static {
@@ -22,6 +22,9 @@ final class JNI {
     /** Waits without reaping so the process's PID cannot be reassigned until its owner clears it. */
     static native int observeExit(int processId);
 
-    /** Reaps the child, returning an exit code, negated signal, or Integer.MIN_VALUE on failure. */
-    static native int reap(int processId);
+    /** Returns zero or negative errno. On success writes the exit code or negated signal to status[0]. */
+    static native int reap(int processId, int[] status);
+
+    /** Signals the positive direct-child PID while its Java owner excludes reaping. */
+    static native int signal(int processId, int signal);
 }

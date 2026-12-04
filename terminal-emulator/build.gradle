@@ -4,12 +4,6 @@ plugins {
 
 android {
     namespace = "com.termux.emulator"
-
-    externalNativeBuild {
-        ndkBuild {
-            path "src/main/jni/Android.mk"
-        }
-    }
 }
 
 tasks.withType(Test).configureEach {
@@ -19,6 +13,7 @@ tasks.withType(Test).configureEach {
 }
 
 dependencies {
+    api project(":process-core")
     compileOnly libs.androidx.annotation
     testImplementation libs.junit4
 }

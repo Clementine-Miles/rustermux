@@ -2,6 +2,8 @@ package com.termux.shared.termux.shell.command.environment;
 
 import androidx.annotation.Nullable;
 
+import com.termux.process.LaunchSpec;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -13,11 +15,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 
 /** Portable path, argument and environment handling for process launches. */
 public final class CommandPreparation {
-    private static final Pattern ENVIRONMENT_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
 
     private CommandPreparation() {}
 
@@ -28,20 +28,9 @@ public final class CommandPreparation {
             environment = Map.copyOf(environment);
         }
 
-        public String executable() {
-            return command.get(0);
-        }
-
-        public String[] argv() {
-            String[] arguments = command.toArray(new String[0]);
-            arguments[0] = argv0;
-            return arguments;
-        }
-
-        public String[] environmentVector() {
-            return new TreeMap<>(environment).entrySet().stream()
-                .map(entry -> entry.getKey() + "=" + entry.getValue())
-                .toArray(String[]::new);
+        public LaunchSpec nativeLaunch(LaunchSpec.Interaction interaction) {
+            return new LaunchSpec(interaction, command.get(0), argv0, command.subList(1, command.size()),
+                environment, directory.toString());
         }
     }
 
@@ -136,20 +125,6 @@ public final class CommandPreparation {
             String option = directive.substring(split).trim();
             if (!option.isEmpty()) command.add(option);
         }
-    }
-
-    static void validateInputs(List<String> arguments, Map<String, String> environment) throws IOException {
-        for (String argument : arguments) {
-            if (!isProcessString(argument)) throw new IOException("An invalid command argument was supplied");
-        }
-        for (Map.Entry<String, String> entry : environment.entrySet()) {
-            if (!ENVIRONMENT_NAME.matcher(entry.getKey()).matches() || !isProcessString(entry.getValue()))
-                throw new IOException("An invalid shell environment variable was supplied");
-        }
-    }
-
-    private static boolean isProcessString(String value) {
-        return value.indexOf('\0') < 0 && StandardCharsets.UTF_8.newEncoder().canEncode(value);
     }
 
     static String dotenv(Map<String, String> values) {

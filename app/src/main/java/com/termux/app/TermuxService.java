@@ -44,7 +44,8 @@ import com.termux.shared.shell.command.ExecutionRequest.Privilege;
 import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
-import com.termux.terminal.TerminalLaunchException;
+import com.termux.process.LaunchSpec;
+import com.termux.process.ProcessLaunchException;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -370,11 +371,12 @@ public final class TermuxService extends Service {
 
     private boolean startTerminal(ExecutionRequest request, @Nullable String name, @Nullable Runnable onStarted) {
         if (mWantsToStop || sessions.size() >= MAX_SESSIONS) return false;
+        Context app = getApplicationContext();
         TerminalSession previous = getActiveTerminal();
         TerminalSession terminal = new TerminalSession(config.snapshot().get(ConfigKeys.TRANSCRIPT_ROWS), terminalClient);
         sessions.create(terminal.mHandle, name, terminal, request.privilege, request.profile);
         // Initialize the screen before attaching it. Resolution and process startup run off-main.
-        terminal.initializeEmulatorAsync(INITIAL_COLUMNS, INITIAL_ROWS, 8, 16, () -> prepareTerminal(request), failure -> {
+        terminal.initializeEmulatorAsync(INITIAL_COLUMNS, INITIAL_ROWS, 8, 16, () -> prepareTerminal(app, request), failure -> {
             if (sessions.get(terminal.mHandle) != terminal) return;
             if (failure == null) {
                 sessions.started(terminal.mHandle);
@@ -383,23 +385,22 @@ public final class TermuxService extends Service {
                 boolean wasActive = getActiveTerminal() == terminal;
                 sessions.creationFailed(terminal.mHandle);
                 if (wasActive && previous != null) sessions.select(previous.mHandle);
-                if (!mWantsToStop && !(failure instanceof TerminalLaunchException launch &&
+                if (!mWantsToStop && !(failure instanceof ProcessLaunchException launch &&
                     launch.getErrno() == android.system.OsConstants.ECANCELED)) showLaunchFailure(failure);
             }
             if (!mWantsToStop) {
                 notifySessionsChanged();
                 updateNotification();
             }
-        });
+        }, () -> {});
         notifySessionsChanged();
         updateNotification();
         return true;
     }
 
-    private TerminalSession.PtyLaunch prepareTerminal(ExecutionRequest request) throws IOException {
-        CommandPreparation.Prepared launch = TermuxShellEnvironment.prepare(this, request);
-        return new TerminalSession.PtyLaunch(launch.executable(), launch.directory().toString(),
-            launch.argv(), launch.environmentVector());
+    private static LaunchSpec prepareTerminal(Context app, ExecutionRequest request) throws IOException {
+        CommandPreparation.Prepared launch = TermuxShellEnvironment.prepare(app, request);
+        return launch.nativeLaunch(LaunchSpec.Interaction.PTY);
     }
 
     private void showLaunchFailure(Exception failure) {

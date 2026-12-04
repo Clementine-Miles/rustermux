@@ -121,7 +121,7 @@ public class LocalSocketManager {
 
 
 PTY_PROBE = r"""
-package com.termux.terminal;
+package com.termux.process;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -134,7 +134,8 @@ public class JNI {
     static native int spawnWithoutTerminal(byte[] executable, byte[] cwd, byte[][] argv, byte[][] environment, int[] result);
     static native void closeMaster(int fd);
     static native int observeExit(int pid);
-    static native int reap(int pid);
+    static native int reap(int pid, int[] status);
+    static native int signal(int pid, int signal);
 
     private static byte[] bytes(String value) {
         return value.getBytes(StandardCharsets.UTF_8);
@@ -147,6 +148,7 @@ public class JNI {
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
         int[] result = new int[3];
+        int[] status = new int[1];
         byte[][] argv = {
             bytes("custom-shell-name"), bytes("-c"),
             bytes("test -t 0 && test -t 1 && : </dev/tty && " +
@@ -157,7 +159,7 @@ public class JNI {
         check(descriptor >= 0 && result[0] > 0, "spawn: " + Arrays.toString(result));
         try {
             check(observeExit(result[0]) == 0, "observeExit");
-            check(reap(result[0]) == 42, "controlling terminal and argv boundaries");
+            check(reap(result[0], status) == 0 && status[0] == 42, "controlling terminal and argv boundaries");
         } finally {
             closeMaster(descriptor);
         }
@@ -170,7 +172,7 @@ public class JNI {
             bytes("test ! -t 0 && test ! -t 1 && test ! -t 2 && exit 43")};
         check(spawnWithoutTerminal(bytes("/bin/sh"), bytes("/"), detached, new byte[0][], result) == 0,
             "background launch");
-        check(result[0] > 0 && reap(result[0]) == 43, "background streams have no terminal");
+        check(result[0] > 0 && reap(result[0], status) == 0 && status[0] == 43, "background streams have no terminal");
 
         Path script = Path.of(args[1]).resolveSibling("no-shebang");
         Files.writeString(script, "exit 99");
@@ -262,8 +264,8 @@ class TransportTest(unittest.TestCase):
                            "termux-shared/src/main/cpp/local-socket.cpp", os.getenv("CXX", "c++"), "-std=c++17")
 
     def test_pty_jni_spawn_and_reap_contract(self):
-        self.run_jni_probe("com.termux.terminal.JNI", PTY_PROBE,
-                           "terminal-emulator/src/main/jni/termux.c", os.getenv("CC", "cc"), "-std=c11")
+        self.run_jni_probe("com.termux.process.JNI", PTY_PROBE,
+                           "process-core/src/main/jni/termux.c", os.getenv("CC", "cc"), "-std=c11")
 
 
 if __name__ == "__main__":

@@ -59,7 +59,6 @@ public final class TermuxShellEnvironment {
                 directory = directories.working();
             }
             environment.put("PWD", directory.toString());
-            CommandPreparation.validateInputs(request.arguments, environment);
 
             String executable = request.executable;
             boolean login = executable == null && userland && request.interaction == ExecutionRequest.Interaction.PTY;

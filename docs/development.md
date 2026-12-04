@@ -84,9 +84,10 @@ Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a 
 | Module | Responsibility | Project dependencies |
 | --- | --- | --- |
 | `app` | Android Activity views, service-owned sessions, staged bootstrap installation, and integrated Android APIs | `terminal-view`, `termux-shared` |
-| `terminal-emulator` | Terminal parser, screen buffers, Sixel, and the PTY JNI layer | None |
+| `terminal-emulator` | Terminal parser, screen buffers, Sixel, and the terminal-side PTY adapter | `process-core` |
+| `process-core` | Launch inputs, process and PTY ownership, encoding, and native process JNI | None |
 | `terminal-view` | Canvas rendering, keyboard input, selection, and accessibility | `terminal-emulator` |
-| `termux-shared` | Configuration, file and process helpers, and local socket and Activity Manager transport | `terminal-emulator` |
+| `termux-shared` | Configuration, file and process helpers, and local socket and Activity Manager transport | `terminal-emulator`, `process-core` |
 
 Layout hierarchies are built in Java. The Android manifests and resource XML carry package components, localized strings, themes, launcher art, notification drawables, and platform shortcuts and declarations. Android manages permission grants and access to protected hardware. The integrated API uses a private receiver and verifies Unix socket peers. [Retained and removed Android commands](android-api.md)
 

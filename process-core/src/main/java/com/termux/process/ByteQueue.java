@@ -1,11 +1,11 @@
-package com.termux.terminal;
+package com.termux.process;
 
 import java.util.Objects;
 
 /** A bounded circular buffer with a producer and a consumer. Closing preserves accepted bytes. */
 final class ByteQueue {
 
-    private final byte[] mBuffer;
+    private byte[] mBuffer;
     private int mHead;
     private int mStoredBytes;
     private boolean mOpen = true;
@@ -18,6 +18,13 @@ final class ByteQueue {
     synchronized void close() {
         mOpen = false;
         notifyAll();
+    }
+
+    /** Close and release all bytes once the consumer can no longer use them. */
+    synchronized void discard() {
+        close();
+        mStoredBytes = 0;
+        mBuffer = null;
     }
 
     /** Stops producers and collects queued bytes in the same critical section. */

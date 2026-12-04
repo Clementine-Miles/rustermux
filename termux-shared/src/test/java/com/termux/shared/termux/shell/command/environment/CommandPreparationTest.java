@@ -1,6 +1,7 @@
 package com.termux.shared.termux.shell.command.environment;
 
 import com.termux.shared.shell.command.ExecutionRequest;
+import com.termux.process.LaunchSpec;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -115,8 +116,10 @@ public class CommandPreparationTest {
     @Test
     public void keepsArgvZeroSeparateFromTheExecutable() {
         CommandPreparation.Prepared launch = new CommandPreparation.Prepared(Path.of("/"), List.of("/path/sh", ""), Map.of(), "-sh");
-        assertEquals("/path/sh", launch.executable());
-        assertEquals(List.of("-sh", ""), List.of(launch.argv()));
+        LaunchSpec prepared = launch.nativeLaunch(LaunchSpec.Interaction.PTY);
+        assertEquals("/path/sh", prepared.executable());
+        assertEquals("-sh", prepared.argv0());
+        assertEquals(List.of(""), prepared.arguments());
         assertEquals(List.of("/path/sh", ""), launch.command());
     }
 

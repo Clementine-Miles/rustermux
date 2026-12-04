@@ -6,7 +6,8 @@ import com.termux.shared.shell.command.ExecutionRequest;
 import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
-import com.termux.terminal.NativeProcess;
+import com.termux.process.LaunchSpec;
+import com.termux.process.NativeProcess;
 import java.io.IOException;
 
 /** Owns an independent background command and returns its outcome once. */
@@ -32,8 +33,7 @@ public final class AppShell {
         int status;
         try {
             CommandPreparation.Prepared command = TermuxShellEnvironment.prepare(context, request);
-            status = NativeProcess.run(command.executable(), command.directory().toString(), command.argv(),
-                command.environmentVector());
+            status = NativeProcess.run(command.nativeLaunch(LaunchSpec.Interaction.PROCESS));
         } catch (IOException | RuntimeException failure) {
             notifyExit(null, failure);
             return;

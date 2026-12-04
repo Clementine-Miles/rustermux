@@ -1,4 +1,4 @@
-package com.termux.terminal;
+package com.termux.process;
 
 import junit.framework.TestCase;
 
