@@ -20,6 +20,12 @@ public interface TerminalSessionClient {
 
     void onCopyTextToClipboard(@NonNull TerminalSession session, String text);
 
+    default boolean acceptsOsc52ClipboardRequest(@NonNull TerminalSession session) {
+        return false;
+    }
+
+    default void onOsc52ClipboardRequest(@NonNull TerminalSession session, @NonNull String text) {}
+
     void onPasteTextFromClipboard(@Nullable TerminalSession session);
 
     default void onInputRejected(@NonNull TerminalSession session) {

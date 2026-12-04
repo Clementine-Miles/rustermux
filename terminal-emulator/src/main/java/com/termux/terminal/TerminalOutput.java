@@ -18,8 +18,16 @@ public abstract class TerminalOutput {
     /** Notify the terminal client that the terminal title has changed. */
     public abstract void titleChanged(String oldTitle, String newTitle);
 
-    /** Notify the terminal client that text should be copied to clipboard. */
+    /** Copy text selected by the user. */
     public abstract void onCopyTextToClipboard(String text);
+
+    /** Whether to parse terminal-originated OSC 52 clipboard writes. */
+    public boolean acceptsOsc52ClipboardRequest() {
+        return false;
+    }
+
+    /** A requested write from the terminal byte stream. The client applies its own policy. */
+    public void onOsc52ClipboardRequest(String text) {}
 
     /** Notify the terminal client that text should be pasted from clipboard. */
     public abstract void onPasteTextFromClipboard();

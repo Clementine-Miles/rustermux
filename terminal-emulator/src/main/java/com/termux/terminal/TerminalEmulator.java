@@ -1,7 +1,5 @@
 package com.termux.terminal;
 
-import android.util.Base64;
-
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
@@ -204,7 +202,6 @@ public final class TerminalEmulator {
 
     private static final int CONTROL_ARGS_INITIAL_CAPACITY = 16;
     private static final int CONTROL_ARGS_LIMIT = 16 * 1024;
-    private static final int OSC_CLIPBOARD_MAX_LENGTH = 100 * 1024;
     // Three decimal int-valued parameters, plus an optional trailing delimiter.
     private static final int DCS_HEADER_LIMIT = 33;
 
@@ -212,6 +209,7 @@ public final class TerminalEmulator {
 
     private StringBuilder mTerminalControlArgs = new StringBuilder(CONTROL_ARGS_INITIAL_CAPACITY);
     private int mOscCommand = -1;
+    private Osc52ClipboardRequest mOsc52Clipboard;
     private DcsType mDcsType = DcsType.HEADER;
     private boolean mStringEscapePending;
 
@@ -570,6 +568,11 @@ public final class TerminalEmulator {
     }
 
     private void processByte(byte byteToProcess) {
+        // The OSC 52 body is ASCII. Inspect the wire bytes without dropping decoded C1 controls.
+        if (mOsc52Clipboard != null) {
+            processCodePoint(Byte.toUnsignedInt(byteToProcess));
+            return;
+        }
         if (mUtf8ToFollow > 0) {
             if ((byteToProcess & 0b11000000) == 0b10000000) {
                 // 10xxxxxx, a continuation byte.
@@ -990,7 +993,7 @@ public final class TerminalEmulator {
         } else if (codePoint == 7 && mEscapeState != ESC_DCS) { // BEL also terminates OSC.
             finishControlString("\007");
         } else {
-            return codePoint < 32 || codePoint == 127;
+            return mOsc52Clipboard == null && (codePoint < 32 || codePoint == 127);
         }
         return true;
     }
@@ -999,6 +1002,7 @@ public final class TerminalEmulator {
         boolean isDcs = mEscapeState == ESC_DCS;
         DcsType dcsType = mDcsType;
         int oscCommand = mOscCommand;
+        Osc52ClipboardRequest clipboard = mOsc52Clipboard;
         String arguments = mTerminalControlArgs.toString();
         clearControlStringState();
         finishSequence();
@@ -1015,6 +1019,11 @@ public final class TerminalEmulator {
                 mSession.write("\033P1$r64;1\"p\033\\");
             } else if (dcsType == DcsType.TERMINFO) {
                 reportTerminfo(arguments);
+            }
+        } else if (clipboard != null) {
+            if (terminator != null && mSession.acceptsOsc52ClipboardRequest()) {
+                String text = clipboard.decode();
+                if (text != null) mSession.onOsc52ClipboardRequest(text);
             }
         } else if (terminator != null && oscCommand >= 0) {
             doOsc(oscCommand, arguments, terminator);
@@ -2084,6 +2093,13 @@ public final class TerminalEmulator {
                 }
             } else if (b == ';') {
                 switch (mOscCommand) {
+                    case 52:
+                        if (mSession.acceptsOsc52ClipboardRequest()) {
+                            mOsc52Clipboard = new Osc52ClipboardRequest();
+                            mEscapeState = ESC_OSC_PARAMETER;
+                            return;
+                        }
+                        break;
                     case 0:
                     case 1:
                     case 2:
@@ -2091,7 +2107,6 @@ public final class TerminalEmulator {
                     case 10:
                     case 11:
                     case 12:
-                    case 52:
                     case 104:
                     case 110:
                     case 111:
@@ -2101,19 +2116,19 @@ public final class TerminalEmulator {
                 }
             }
             discardOsc();
+        } else if (mOsc52Clipboard != null) {
+            if (!mOsc52Clipboard.append(b)) discardOsc();
+        } else if (mTerminalControlArgs.length() + Character.charCount(b) <= CONTROL_ARGS_LIMIT) {
+            mTerminalControlArgs.appendCodePoint(b);
         } else {
-            int limit = mOscCommand == 52 ? OSC_CLIPBOARD_MAX_LENGTH : CONTROL_ARGS_LIMIT;
-            if (mTerminalControlArgs.length() + Character.charCount(b) <= limit) {
-                mTerminalControlArgs.appendCodePoint(b);
-            } else {
-                discardOsc();
-            }
+            discardOsc();
         }
     }
 
     private void discardOsc() {
         clearTerminalControlArgs();
         mOscCommand = -1;
+        mOsc52Clipboard = null;
         mEscapeState = ESC_OSC_DISCARD;
     }
 
@@ -2159,16 +2174,6 @@ public final class TerminalEmulator {
                         mSession.onColorsChanged();
                     }
                     start = end + 1;
-                }
-                break;
-            case 52: // Change clipboard contents. Ignore requests to read the clipboard.
-                String clipboardPayload = textParameter.substring(textParameter.indexOf(';') + 1);
-                if (clipboardPayload.equals("?")) break;
-                try {
-                    String clipboardText = new String(Base64.decode(clipboardPayload, Base64.DEFAULT), StandardCharsets.UTF_8);
-                    mSession.onCopyTextToClipboard(clipboardText);
-                } catch (RuntimeException e) {
-                    Logger.logError(mClient, LOG_TAG, "OSC 52 clipboard request failed");
                 }
                 break;
             case 104: // Reset all colors or the listed palette entries.
@@ -2331,6 +2336,7 @@ public final class TerminalEmulator {
     private void clearControlStringState() {
         mStringEscapePending = false;
         mOscCommand = -1;
+        mOsc52Clipboard = null;
         mDcsType = DcsType.HEADER;
         clearTerminalControlArgs();
     }

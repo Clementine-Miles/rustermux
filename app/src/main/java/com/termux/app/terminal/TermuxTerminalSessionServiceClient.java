@@ -19,16 +19,20 @@ public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSess
     }
 
     public void setObserver(@Nullable TermuxTerminalSessionActivityClient observer) {
+        TermuxTerminalSessionActivityClient previous = this.observer;
         this.observer = observer;
+        if (previous != null && previous != observer) previous.revokeOsc52ClipboardRequest();
     }
 
     @Override
     public void onSessionFinished(@NonNull TerminalSession session) {
+        if (observer != null) observer.revokeOsc52ClipboardRequest(session);
         service.onTerminalProcessFinished(session);
     }
 
     @Override
     public void onSessionTransportClosed(@NonNull TerminalSession session) {
+        if (observer != null) observer.revokeOsc52ClipboardRequest(session);
         service.onTerminalTransportClosed(session);
     }
 
@@ -45,6 +49,16 @@ public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSess
     @Override
     public void onTitleChanged(@NonNull TerminalSession session) {
         if (observer != null) observer.onTitleChanged(session);
+    }
+
+    @Override
+    public boolean acceptsOsc52ClipboardRequest(TerminalSession session) {
+        return observer != null && observer.acceptsOsc52ClipboardRequest(session);
+    }
+
+    @Override
+    public void onOsc52ClipboardRequest(TerminalSession session, String text) {
+        if (observer != null) observer.onOsc52ClipboardRequest(session, text);
     }
 
     @Override

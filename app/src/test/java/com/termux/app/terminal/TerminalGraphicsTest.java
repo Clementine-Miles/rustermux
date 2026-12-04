@@ -107,7 +107,7 @@ public class TerminalGraphicsTest {
     }
 
     @Test
-    public void clipboardAcceptsUtf8AcrossFragmentsPastDefaultOscLimit() {
+    public void osc52AcceptsUtf8AcrossFragmentsPastDefaultOscLimit() {
         TestOutput output = new TestOutput();
         TerminalEmulator terminal = new TerminalEmulator(output, 8, 4, 8, 12, 100, null);
         char[] chars = new char[18 * 1024];
@@ -119,7 +119,7 @@ public class TerminalGraphicsTest {
         append(terminal, encoded.substring(10_000) + "\033");
         append(terminal, "\\");
 
-        assertEquals(clipboardText, output.clipboardText);
+        assertEquals(clipboardText, output.osc52Text);
     }
 
     private static boolean hasPixelOfColor(Bitmap bitmap, int left, int right, int color) {
@@ -138,11 +138,17 @@ public class TerminalGraphicsTest {
     }
 
     private static final class TestOutput extends TerminalOutput {
-        String clipboardText;
+        String osc52Text;
 
-        @Override public void onCopyTextToClipboard(String text) {
-            clipboardText = text;
+        @Override public boolean acceptsOsc52ClipboardRequest() {
+            return true;
         }
+
+        @Override public void onOsc52ClipboardRequest(String text) {
+            osc52Text = text;
+        }
+
+        @Override public void onCopyTextToClipboard(String text) {}
 
         @Override public void write(byte[] data, int offset, int count) {}
         @Override public void titleChanged(String oldTitle, String newTitle) {}

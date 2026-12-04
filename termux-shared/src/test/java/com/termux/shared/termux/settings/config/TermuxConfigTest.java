@@ -131,6 +131,31 @@ public class TermuxConfigTest {
     }
 
     @Test
+    public void osc52ClipboardDefaultsToDisabledAndAcceptsOnlyExplicitConfirmation() throws IOException {
+        Path home = temp.newFolder("home").toPath();
+        TermuxConfig store = new TermuxConfig(home, DEFAULTS, LegacySettings::new);
+        assertTrue(store.reload());
+        assertEquals("disabled", store.snapshot().get(ConfigKeys.OSC52_CLIPBOARD));
+
+        Path file = store.file().toPath();
+        String configured = "version = 1\n[terminal]\nosc52-clipboard = \"confirm\" # Review each request\n";
+        write(file, configured);
+        assertTrue(store.diagnostic(), store.reload());
+        assertEquals("confirm", store.snapshot().get(ConfigKeys.OSC52_CLIPBOARD));
+
+        for (String invalid : List.of("true", "\"enabled\"")) {
+            write(file, configured.replace("\"confirm\"", invalid));
+            assertFalse(store.reload());
+            assertEquals("confirm", store.snapshot().get(ConfigKeys.OSC52_CLIPBOARD));
+        }
+
+        write(file, configured);
+        assertTrue(store.set(ConfigKeys.OSC52_CLIPBOARD, "disabled"));
+        assertEquals(configured.replace("\"confirm\"", "\"disabled\""), read(file));
+        assertEquals("disabled", store.snapshot().get(ConfigKeys.OSC52_CLIPBOARD));
+    }
+
+    @Test
     public void writesOnlyTheTargetValueAndPreservesUnrecognizedSettings() throws Exception {
         Path home = temp.newFolder("home").toPath();
         TermuxConfig store = new TermuxConfig(home, DEFAULTS, LegacySettings::new);

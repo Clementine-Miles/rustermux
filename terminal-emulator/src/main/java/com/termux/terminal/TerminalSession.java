@@ -195,6 +195,16 @@ public final class TerminalSession extends TerminalOutput {
     }
 
     @Override
+    public boolean acceptsOsc52ClipboardRequest() {
+        return mClient.acceptsOsc52ClipboardRequest(this);
+    }
+
+    @Override
+    public void onOsc52ClipboardRequest(String text) {
+        mClient.onOsc52ClipboardRequest(this, text);
+    }
+
+    @Override
     public void onPasteTextFromClipboard() {
         mClient.onPasteTextFromClipboard(this);
     }

@@ -2,9 +2,6 @@ package com.termux.app.terminal;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.text.TextUtils;
@@ -32,6 +29,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     private final TermuxActivity mActivity;
     private final TerminalAppearance mAppearance;
+    private final Osc52ClipboardConfirmation mOsc52Clipboard;
 
     private SoundPool mBellSoundPool;
 
@@ -42,6 +40,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public TermuxTerminalSessionActivityClient(TermuxActivity activity) {
         this.mActivity = activity;
         this.mAppearance = new TerminalAppearance(activity);
+        this.mOsc52Clipboard = new Osc52ClipboardConfirmation(activity, this::isOsc52ClipboardEligible);
     }
 
     /** Apply the initial appearance before attaching or creating a terminal session. */
@@ -50,6 +49,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     public void onSessionsChanged() {
+        mOsc52Clipboard.revokeIfIneligible();
         TermuxService service = mActivity.getTermuxService();
         if (!mActivity.isVisible()) return;
         TerminalSession active = service == null ? null : service.getActiveTerminal();
@@ -61,6 +61,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     public void onServiceStopping() {
+        revokeOsc52ClipboardRequest();
         mActivity.finishActivityIfNotFinishing();
     }
 
@@ -105,6 +106,35 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (!mActivity.isVisible()) return;
 
         if (mActivity.getCurrentSession() == changedSession) mActivity.getTerminalView().onScreenUpdated();
+    }
+
+    private boolean isOsc52ClipboardEligible(TerminalSession session) {
+        TermuxService service = mActivity.getTermuxService();
+        return mActivity.isResumedForTerminalActions() && service != null && !service.wantsToStop()
+            && session == service.getActiveTerminal() && session == mActivity.getCurrentSession() && session.isRunning()
+            && "confirm".equals(mActivity.configuration().get(ConfigKeys.OSC52_CLIPBOARD));
+    }
+
+    @Override
+    public boolean acceptsOsc52ClipboardRequest(TerminalSession session) {
+        return mOsc52Clipboard.accepts(session);
+    }
+
+    @Override
+    public void onOsc52ClipboardRequest(TerminalSession session, String text) {
+        mOsc52Clipboard.request(session, text);
+    }
+
+    public void onClipboardPolicyChanged() {
+        mOsc52Clipboard.revokeIfIneligible();
+    }
+
+    void revokeOsc52ClipboardRequest(TerminalSession session) {
+        mOsc52Clipboard.revokeFor(session);
+    }
+
+    public void revokeOsc52ClipboardRequest() {
+        mOsc52Clipboard.revoke();
     }
 
     @Override

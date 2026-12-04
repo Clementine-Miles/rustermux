@@ -62,6 +62,7 @@ public final class SettingsActivity extends Activity {
         addToggle(R.string.settings_extra_keys, ConfigKeys.SHOW_EXTRA_KEYS);
         addToggle(R.string.action_toggle_keep_screen_on, ConfigKeys.KEEP_SCREEN_ON);
         addToggle(R.string.settings_keyboard_insets, ConfigKeys.KEYBOARD_MARGIN);
+        addAction(R.string.settings_terminal_clipboard, this::showTerminalClipboardOptions);
 
         addHeading(R.string.settings_input);
         addToggle(R.string.settings_soft_keyboard, ConfigKeys.SOFT_KEYBOARD);
@@ -169,6 +170,19 @@ public final class SettingsActivity extends Activity {
             .setTitle(version == null ? getString(R.string.application_name) : getString(R.string.settings_about, version))
             .setMessage(R.string.settings_help_text)
             .setPositiveButton(android.R.string.ok, null)
+            .show();
+    }
+
+    private void showTerminalClipboardOptions() {
+        CharSequence[] choices = {getText(R.string.settings_terminal_clipboard_disabled),
+            getText(R.string.settings_terminal_clipboard_confirm)};
+        int selected = "confirm".equals(config.snapshot().get(ConfigKeys.OSC52_CLIPBOARD)) ? 1 : 0;
+        new AlertDialog.Builder(this).setTitle(R.string.settings_terminal_clipboard)
+            .setSingleChoiceItems(choices, selected, (dialog, choice) -> {
+                dialog.dismiss();
+                updateSetting(ConfigKeys.OSC52_CLIPBOARD, choice == 1 ? "confirm" : "disabled", success -> {});
+            })
+            .setNegativeButton(android.R.string.cancel, null)
             .show();
     }
 

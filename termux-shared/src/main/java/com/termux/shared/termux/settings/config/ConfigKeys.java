@@ -29,6 +29,7 @@ public final class ConfigKeys {
     public static final Key<String> WORKING_DIRECTORY = string("terminal.working-directory", "~", ConfigKeys::isPath);
     public static final Key<Integer> TMP_CLEANUP_DAYS = integer("terminal.tmp-cleanup-days", 3, -1, 100000);
     public static final Key<Boolean> OPEN_LINK_ON_TAP = bool("terminal.open-link-on-tap", false);
+    public static final Key<String> OSC52_CLIPBOARD = choice("terminal.osc52-clipboard", "disabled", "confirm");
     public static final Key<Boolean> AM_SOCKET = bool("terminal.am-socket", true);
 
     public static final Key<String> FONT = choice("fonts.family", "hack-nerd-font-mono", "jetbrains-mono", "custom");

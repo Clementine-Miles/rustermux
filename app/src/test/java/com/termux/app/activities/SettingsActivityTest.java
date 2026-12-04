@@ -107,6 +107,19 @@ public class SettingsActivityTest {
     }
 
     @Test
+    public void terminalClipboardConfirmationRequiresAnExplicitOptIn() throws InterruptedException {
+        SettingsActivity settings = Robolectric.setupActivity(SettingsActivity.class);
+        assertEquals("disabled", config.snapshot().get(ConfigKeys.OSC52_CLIPBOARD));
+
+        setting(settings, R.string.settings_terminal_clipboard).performClick();
+        shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1);
+
+        awaitSettingWrite(() -> "confirm".equals(config.snapshot().get(ConfigKeys.OSC52_CLIPBOARD)));
+        assertTrue(config.reload());
+        assertEquals("confirm", config.snapshot().get(ConfigKeys.OSC52_CLIPBOARD));
+    }
+
+    @Test
     @Config(qualifiers = "night")
     public void frameworkNightThemeKeepsSettingsControlsReadable() {
         SettingsActivity settings = Robolectric.setupActivity(SettingsActivity.class);

@@ -178,4 +178,10 @@
     <string name="session_cleanup_pending">The terminal is disconnecting. Android could not confirm that its process stopped.</string>
     <string name="disconnected_session_name">%1$s · disconnected</string>
     <string name="background_process_limit">Four background commands are already active.</string>
+    <string name="settings_terminal_clipboard">Terminal clipboard requests</string>
+    <string name="settings_terminal_clipboard_disabled">Disabled</string>
+    <string name="settings_terminal_clipboard_confirm">Ask every time</string>
+    <string name="osc52_confirm_title">Terminal clipboard request</string>
+    <string name="osc52_confirm_message">Allow the selected terminal session to replace the Android clipboard?</string>
+    <string name="osc52_confirm_once">Allow once</string>
 </resources>

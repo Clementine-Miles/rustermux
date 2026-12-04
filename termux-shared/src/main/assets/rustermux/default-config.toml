@@ -13,6 +13,7 @@ margin-vertical = 0
 working-directory = "~" # New sessions only.
 tmp-cleanup-days = 3 # -1 keeps all files, 0 clears TMPDIR, positive values remove old files on exit.
 open-link-on-tap = false
+osc52-clipboard = "disabled" # Set to "confirm" to review terminal-originated clipboard writes.
 am-socket = true # Restart the app process after changing the server setting.
 
 [fonts]

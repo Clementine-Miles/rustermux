@@ -181,11 +181,9 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
      */
     Toast mLastToast;
 
-    /**
-     * If between onResume() and onStop(). Note that only one session is in the foreground of the terminal view at the
-     * time, so if the session causing a change is not in the foreground it should probably be treated as background.
-     */
+    /** Visibility controls rendering. Consent for privileged actions also requires a resumed Activity. */
     private boolean mIsVisible;
+    private boolean mIsResumed;
 
     /**
      * If onResume() was called after onCreate().
@@ -341,12 +339,14 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         TermuxCrashUtils.notifyLastCrash(this);
 
         mIsOnResumeAfterOnCreate = false;
-        mRootAuthorizationActive = true;
+        mIsResumed = true;
     }
 
     @Override
     protected void onPause() {
-        mRootAuthorizationActive = false;
+        mIsResumed = false;
+        if (mTermuxTerminalSessionActivityClient != null)
+            mTermuxTerminalSessionActivityClient.revokeOsc52ClipboardRequest();
         if (mRootConfirmation != null) {
             mRootConfirmation.dismiss();
             mRootConfirmation = null;
@@ -475,11 +475,10 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         }
     }
 
-    private boolean mRootAuthorizationActive;
     private AlertDialog mRootConfirmation;
 
     private void confirmRootShell() {
-        if (!mRootAuthorizationActive || mTermuxService == null || mRootConfirmation != null) return;
+        if (!mIsResumed || mTermuxService == null || mRootConfirmation != null) return;
         TermuxService authorizedService = mTermuxService;
         AlertDialog confirmation = new AlertDialog.Builder(this).setTitle(R.string.action_new_root_session)
             .setMessage(R.string.confirm_root_session)
@@ -497,8 +496,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private boolean isCurrentRootConfirmation(TermuxService service, DialogInterface confirmation) {
-        return mRootAuthorizationActive && mIsVisible && !isFinishing() && !isDestroyed() &&
-            mTermuxService == service && mRootConfirmation != null &&
+        return isResumedForTerminalActions() && mTermuxService == service && mRootConfirmation != null &&
             mRootConfirmation == confirmation && mRootConfirmation.isShowing();
     }
 
@@ -1017,6 +1015,10 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         updateExtraKeysVisibility();
     }
 
+    public boolean isResumedForTerminalActions() {
+        return mIsResumed && mIsVisible && !isFinishing() && !isDestroyed();
+    }
+
     public boolean isVisible() {
         return mIsVisible;
     }
@@ -1108,6 +1110,8 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         boolean reloadAssets = reloadGeneration != mAppliedReloadGeneration;
         if (config == previous && !reloadAssets) return;
         mAppliedConfig = config;
+        if (changed(previous, config, ConfigKeys.OSC52_CLIPBOARD))
+            mTermuxTerminalSessionActivityClient.onClipboardPolicyChanged();
         mAppliedReloadGeneration = reloadGeneration;
         if (reloadAssets || changed(previous, config, ConfigKeys.SHOW_TAB_BAR)) {
             mTabBarOverride = null;
