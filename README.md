@@ -1,6 +1,6 @@
 # rustermux
 
-Rustermux is a native Android terminal and Termux-compatible Linux userland for ARM64 phones and tablets running Android 14 or later. It runs independent PTY sessions and installs a checksum-verified AArch64 bootstrap on first launch. Use `pkg` or `apt` to install shell tools.
+Rustermux is a native Android terminal and Termux-compatible Linux userland for ARM64 phones and tablets running Android 14 or later. It runs independent PTY sessions and installs a checksum-verified AArch64 bootstrap on first launch. Use `pkg` or `apt` to install shell tools in Userland. Android Native Shell is available independently of Bootstrap. Root Shell requires an explicit confirmation and an accessible provider.
 
 Tap the session tabs to switch shells or long-press a tab for session actions. **Ctrl+Alt+Shift+Space** enters session-control mode by default. Shells keep running when the Activity goes into the background. The built-in Android API commands provide features such as clipboard access, notifications, and battery status.
 

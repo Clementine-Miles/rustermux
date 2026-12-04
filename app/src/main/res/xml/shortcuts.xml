@@ -13,17 +13,14 @@
     </shortcut>
 
     <shortcut
-        android:shortcutId="new_failsafe_session"
+        android:shortcutId="open_native_shell"
         android:enabled="true"
         android:icon="@drawable/ic_new_session"
-        android:shortcutShortLabel="@string/action_new_session_failsafe">
+        android:shortcutShortLabel="@string/action_new_native_session">
         <intent
-            android:action="android.intent.action.RUN"
+            android:action="com.termux.app.open_native_shell"
             android:targetPackage="com.termux"
-            android:targetClass="com.termux.app.TermuxActivity"
-            android:name="android.shortcut.conversation">
-            <extra android:name="com.termux.app.failsafe_session" android:value="true"/>
-        </intent>
+            android:targetClass="com.termux.app.TermuxActivity" />
     </shortcut>
 
 </shortcuts>

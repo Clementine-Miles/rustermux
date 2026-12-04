@@ -41,7 +41,6 @@ import com.termux.shared.shell.command.ExecutionRequest;
 import com.termux.shared.shell.command.ExecutionRequest.Environment;
 import com.termux.shared.shell.command.ExecutionRequest.Interaction;
 import com.termux.shared.shell.command.ExecutionRequest.Privilege;
-import com.termux.shared.shell.command.ExecutionRequest.Recovery;
 import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
@@ -314,7 +313,7 @@ public final class TermuxService extends Service {
         boolean background = intent.getBooleanExtra(TERMUX_SERVICE.EXTRA_BACKGROUND, false);
         String directory = intent.getStringExtra(TERMUX_SERVICE.EXTRA_WORKDIR);
         ExecutionRequest request = new ExecutionRequest(background ? Interaction.PROCESS : Interaction.PTY,
-            Environment.USERLAND, Privilege.APPLICATION, Recovery.NORMAL,
+            Environment.USERLAND, Privilege.APPLICATION,
             intent.getData() == null ? null : UriUtils.getUriFilePathWithFragment(intent.getData()),
             IntentUtils.getStringArrayExtraIfSet(intent, TERMUX_SERVICE.EXTRA_ARGUMENTS, null),
             directory == null && !background ? defaultWorkingDirectory() : directory, Map.of());
@@ -352,7 +351,7 @@ public final class TermuxService extends Service {
         if (request.requiresBootstrap() && request.workingDirectory == null) {
             TerminalSession active = sessions.active(Environment.USERLAND);
             String directory = active == null ? null : active.getCwd();
-            request = new ExecutionRequest(request.interaction, request.profile, request.privilege, request.recovery,
+            request = new ExecutionRequest(request.interaction, request.profile, request.privilege,
                 request.executable, request.arguments.toArray(new String[0]),
                 directory == null ? defaultWorkingDirectory() : directory, request.environment);
         }
@@ -362,7 +361,7 @@ public final class TermuxService extends Service {
     // Only the positive button of the currently visible Activity calls this method.
     boolean openAuthorizedRootSession() {
         return startTerminal(new ExecutionRequest(Interaction.PTY, Environment.ANDROID,
-            Privilege.AUTHORIZED_PROVIDER, Recovery.NORMAL, null, null, null, Map.of()), null, null);
+            Privilege.AUTHORIZED_PROVIDER, null, null, null, Map.of()), null, null);
     }
 
     private String defaultWorkingDirectory() {

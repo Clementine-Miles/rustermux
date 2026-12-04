@@ -29,8 +29,9 @@ import android.widget.Toast;
 
 import com.termux.R;
 import com.termux.app.terminal.SessionRegistry.SessionInfo;
-import com.termux.app.SessionLaunchRequests.Profile;
+import com.termux.app.TermuxInstaller.BootstrapState;
 import com.termux.shared.shell.command.ExecutionRequest;
+import com.termux.shared.shell.command.ExecutionRequest.Environment;
 import com.termux.shared.shell.command.ExecutionRequest.Privilege;
 import com.termux.app.terminal.SessionTabs;
 import com.termux.app.terminal.TermuxActivityRootView;
@@ -135,8 +136,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     private SessionTabs mSessionTabs;
     private TextView mEmptySessionsMessage;
     private SessionLaunchRequests mSessionRequests;
-    private boolean mBootstrapInProgress;
-    private boolean mBootstrapReady;
+    private final Runnable mBootstrapObserver = this::startRequestedSessions;
     private boolean mServiceBound;
     private boolean mPreviousProcessHadSessions;
     private boolean mSessionControl;
@@ -233,9 +233,9 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
         mIsActivityRecreated = savedInstanceState != null;
         if (savedInstanceState == null) {
-            boolean shortcutLaunch = getIntent() != null && Intent.ACTION_RUN.equals(getIntent().getAction());
-            mSessionRequests = new SessionLaunchRequests(!shortcutLaunch, null);
-            if (shortcutLaunch) enqueueShortcut(getIntent());
+            Environment shortcut = shortcutEnvironment(getIntent());
+            mSessionRequests = new SessionLaunchRequests(shortcut == null, null);
+            if (shortcut != null) queueSession(shortcut);
         } else {
             mSessionRequests = new SessionLaunchRequests(savedInstanceState.getBoolean(ARG_INITIAL_SESSION),
                 savedInstanceState.getStringArray(ARG_SESSION_REQUESTS));
@@ -308,6 +308,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
         mIsVisible = true;
         mConfig.addObserver(mConfigObserver);
+        TermuxInstaller.addBootstrapObserver(mBootstrapObserver);
         applyConfiguration();
 
         if (mTermuxTerminalSessionActivityClient != null)
@@ -351,6 +352,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
         mIsVisible = false;
         mConfig.removeObserver(mConfigObserver);
+        TermuxInstaller.removeBootstrapObserver(mBootstrapObserver);
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onStop();
@@ -398,13 +400,16 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (enqueueShortcut(intent)) startRequestedSessions();
+        Environment shortcut = shortcutEnvironment(intent);
+        if (shortcut != null) requestNewSession(shortcut);
     }
 
-    private boolean enqueueShortcut(@Nullable Intent intent) {
-        if (intent == null || !Intent.ACTION_RUN.equals(intent.getAction())) return false;
-        queueSession(intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false) ? Profile.FAILSAFE : Profile.USERLAND);
-        return true;
+    @Nullable
+    private static Environment shortcutEnvironment(@Nullable Intent intent) {
+        if (intent == null) return null;
+        String action = intent.getAction();
+        if (TERMUX_ACTIVITY.ACTION_OPEN_NATIVE_SHELL.equals(action)) return Environment.ANDROID;
+        return Intent.ACTION_RUN.equals(action) ? Environment.USERLAND : null;
     }
 
     @Override
@@ -416,17 +421,19 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         startRequestedSessions();
     }
 
-    public void requestNewSession(boolean failsafe) {
-        requestNewSession(failsafe ? Profile.FAILSAFE : Profile.USERLAND);
-    }
-
-    private void requestNewSession(Profile profile) {
-        queueSession(profile);
+    private void requestNewSession(Environment environment) {
+        queueSession(environment);
         startRequestedSessions();
     }
 
-    private void queueSession(Profile profile) {
-        if (!mSessionRequests.add(profile)) showSessionLimit();
+    private void queueSession(Environment environment) {
+        BootstrapState bootstrap = TermuxInstaller.bootstrapState();
+        if (bootstrap == BootstrapState.FAILED) mSessionRequests.bootstrapFailed();
+        if (!mSessionRequests.add(environment)) {
+            showSessionLimit();
+        } else if (environment == Environment.USERLAND && bootstrap == BootstrapState.FAILED) {
+            TermuxInstaller.startBootstrap(this);
+        }
     }
 
     private void showSessionLimit() {
@@ -436,8 +443,10 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     private void startRequestedSessions() {
         if (mTermuxService == null || !mIsVisible || isFinishing() || isDestroyed()) return;
+        BootstrapState bootstrap = TermuxInstaller.bootstrapState();
+        if (bootstrap == BootstrapState.FAILED) mSessionRequests.bootstrapFailed();
         ExecutionRequest request;
-        while ((request = mSessionRequests.poll(mTermuxService.getActiveTerminal() != null, mBootstrapReady)) != null) {
+        while ((request = mSessionRequests.poll(mTermuxService.getActiveTerminal() != null, bootstrap == BootstrapState.READY)) != null) {
             if (mTermuxService.getSessions().size() >= TermuxService.MAX_SESSIONS) {
                 mSessionRequests.clear();
                 showSessionLimit();
@@ -445,14 +454,8 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             }
             if (mTermuxService.createSession(request)) mTerminalView.requestFocus();
         }
-        if (mSessionRequests.needsBootstrap() && !mBootstrapReady && !mBootstrapInProgress) {
-            mBootstrapInProgress = true;
-            TermuxInstaller.setupBootstrapIfNeeded(this, ready -> {
-                mBootstrapInProgress = false;
-                mBootstrapReady = ready;
-                if (!ready) mSessionRequests.bootstrapFailed();
-                startRequestedSessions();
-            });
+        if (mSessionRequests.needsBootstrap() && bootstrap == BootstrapState.UNAVAILABLE) {
+            TermuxInstaller.startBootstrap(this);
         }
     }
 
@@ -577,7 +580,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private void setTerminalControls() {
-        mSessionTabs = new SessionTabs(this, () -> requestNewSession(false),
+        mSessionTabs = new SessionTabs(this, () -> requestNewSession(Environment.USERLAND),
             () -> setSessionControl(!mSessionControl), view -> {
                 showSessionMenu();
                 return true;
@@ -609,12 +612,11 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         PopupMenu menu = new PopupMenu(this, mSessionTabs.modeAnchor());
         mSessionMenu = menu;
         menu.setOnDismissListener(popup -> mSessionMenu = null);
-        addSessionMenuItem(menu, R.string.action_new_session, () -> requestNewSession(false));
-        addSessionMenuItem(menu, R.string.action_new_native_session, () -> requestNewSession(Profile.ANDROID));
+        addSessionMenuItem(menu, R.string.action_new_session, () -> requestNewSession(Environment.USERLAND));
+        addSessionMenuItem(menu, R.string.action_new_native_session, () -> requestNewSession(Environment.ANDROID));
         addSessionMenuItem(menu, R.string.action_new_root_session, this::confirmRootShell);
         if (mSessionRequests.needsBootstrap())
             addSessionMenuItem(menu, R.string.action_cancel_pending_sessions, mSessionRequests::clear);
-        addSessionMenuItem(menu, R.string.action_new_session_failsafe, () -> requestNewSession(true));
         addSessionMenuItem(menu, showsSessionTabs() ? R.string.action_hide_session_tabs : R.string.action_show_session_tabs,
             this::toggleSessionTabs);
 
@@ -752,7 +754,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         if (service == null) return;
         TerminalSession active = service.getActiveTerminal();
         switch (action) {
-            case CREATE: requestNewSession(false); break;
+            case CREATE: requestNewSession(Environment.USERLAND); break;
             case PREVIOUS: service.selectNeighbor(-1); break;
             case NEXT: service.selectNeighbor(1); break;
             case RENAME: mTermuxTerminalSessionActivityClient.renameSession(active); break;

@@ -12,6 +12,7 @@ import com.termux.shared.termux.TermuxBootstrap;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -35,7 +36,6 @@ public final class TermuxShellEnvironment {
         try {
             boolean userland = request.requiresBootstrap();
             boolean root = request.privilege == ExecutionRequest.Privilege.AUTHORIZED_PROVIDER;
-            boolean failsafe = request.recovery == ExecutionRequest.Recovery.FAILSAFE;
             Map<String, String> environment;
             Path directory;
             if (root) {
@@ -46,16 +46,17 @@ public final class TermuxShellEnvironment {
                 environment = buildUserlandEnvironment(context);
                 environment.putAll(request.environment);
                 directory = CommandPreparation.resolveDirectory(TermuxConstants.TERMUX_HOME_DIR.toPath(),
-                    request.workingDirectory, null);
+                    request.workingDirectory);
             } else {
-                Path home = context.getFilesDir().toPath().resolve(failsafe ? "failsafe-home" : "native-home");
-                environment = request.profile == ExecutionRequest.Environment.CUSTOM
-                    ? new TreeMap<>(request.environment) : CommandPreparation.androidEnvironment(System.getenv());
-                environment.putIfAbsent("HOME", home.toString());
-                Path temporary = context.getCacheDir().toPath().resolve("native-tmp");
-                Files.createDirectories(temporary);
-                environment.putIfAbsent("TMPDIR", temporary.toString());
-                directory = CommandPreparation.resolveDirectory(home, request.workingDirectory, null);
+                environment = CommandPreparation.androidEnvironment(System.getenv());
+                File files = context.getFilesDir();
+                File cache = context.getCacheDir();
+                NativeShellDirectories directories = NativeShellDirectories.resolve(
+                    files == null ? null : files.toPath(), cache == null ? null : cache.toPath(),
+                    request.workingDirectory, Path.of("/"));
+                if (directories.home() != null) environment.put("HOME", directories.home().toString());
+                if (directories.temporary() != null) environment.put("TMPDIR", directories.temporary().toString());
+                directory = directories.working();
             }
             environment.put("PWD", directory.toString());
             CommandPreparation.validateInputs(request.arguments, environment);

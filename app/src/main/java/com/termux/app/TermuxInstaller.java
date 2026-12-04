@@ -5,6 +5,8 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.MainThread;
+
 import com.termux.R;
 import com.termux.shared.diagnostics.DiagnosticText;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
@@ -25,11 +27,11 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.function.Consumer;
 import java.util.Map;
+import java.util.Set;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
@@ -39,14 +41,31 @@ import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR
 final class TermuxInstaller {
 
     private static final String LOG_TAG = "TermuxInstaller";
-    private static final Object BOOTSTRAP_LOCK = new Object();
+    enum BootstrapState { UNAVAILABLE, INSTALLING, READY, FAILED }
 
-    // Accessed on the main thread. The worker retains only the application context.
-    private static final List<Consumer<Boolean>> bootstrapWaiters = new ArrayList<>();
+    // Main-thread state. The worker retains only the application context.
+    private static final Set<Runnable> bootstrapObservers = new LinkedHashSet<>();
+    private static BootstrapState bootstrapState = BootstrapState.UNAVAILABLE;
 
-    static void setupBootstrapIfNeeded(Context context, Consumer<Boolean> whenDone) {
-        bootstrapWaiters.add(whenDone);
-        if (bootstrapWaiters.size() != 1) return;
+    @MainThread
+    static BootstrapState bootstrapState() {
+        return bootstrapState;
+    }
+
+    @MainThread
+    static void addBootstrapObserver(Runnable observer) {
+        bootstrapObservers.add(observer);
+    }
+
+    @MainThread
+    static void removeBootstrapObserver(Runnable observer) {
+        bootstrapObservers.remove(observer);
+    }
+
+    @MainThread
+    static void startBootstrap(Context context) {
+        if (bootstrapState == BootstrapState.INSTALLING || bootstrapState == BootstrapState.READY) return;
+        bootstrapState = BootstrapState.INSTALLING;
         Context app = context.getApplicationContext();
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
@@ -58,15 +77,13 @@ final class TermuxInstaller {
                 }
                 Error access = TermuxFileUtils.isTermuxFilesDirectoryAccessible(app, true, true);
                 if (access != null) throw new IOException(access.getMessage(), access.getCause());
-                synchronized (BOOTSTRAP_LOCK) {
-                    BootstrapInstallation.State state = BootstrapInstallation.inspect(TERMUX_PREFIX_DIR.toPath());
-                    if (state == BootstrapInstallation.State.DAMAGED)
-                        throw new BootstrapInstallation.DamagedPrefixException(TERMUX_PREFIX_DIR.toPath());
-                    if (state != BootstrapInstallation.State.INITIALIZED) {
-                        BootstrapInstallation.install(TERMUX_PREFIX_DIR.toPath(), TERMUX_STAGING_PREFIX_DIR.toPath(),
-                            loadZipBytes());
-                        TermuxShellEnvironment.writeEnvironmentToFile(app);
-                    }
+                BootstrapInstallation.State state = BootstrapInstallation.inspect(TERMUX_PREFIX_DIR.toPath());
+                if (state == BootstrapInstallation.State.DAMAGED)
+                    throw new BootstrapInstallation.DamagedPrefixException(TERMUX_PREFIX_DIR.toPath());
+                if (state != BootstrapInstallation.State.INITIALIZED) {
+                    BootstrapInstallation.install(TERMUX_PREFIX_DIR.toPath(), TERMUX_STAGING_PREFIX_DIR.toPath(),
+                        loadZipBytes());
+                    TermuxShellEnvironment.writeEnvironmentToFile(app);
                 }
                 installDefaultMotd(app);
                 ready = true;
@@ -78,13 +95,22 @@ final class TermuxInstaller {
                 TermuxCrashUtils.showFailure(app, app.getString(R.string.bootstrap_error_title), details, error);
             } finally {
                 boolean result = ready;
-                main.post(() -> {
-                    List<Consumer<Boolean>> callbacks = List.copyOf(bootstrapWaiters);
-                    bootstrapWaiters.clear();
-                    for (Consumer<Boolean> callback : callbacks) callback.accept(result);
-                });
+                main.post(() -> publishBootstrapState(result ? BootstrapState.READY : BootstrapState.FAILED));
             }
         }, "Termux-bootstrap").start();
+    }
+
+    @MainThread
+    private static void publishBootstrapState(BootstrapState state) {
+        bootstrapState = state;
+        for (Runnable observer : List.copyOf(bootstrapObservers)) {
+            if (!bootstrapObservers.contains(observer)) continue;
+            try {
+                observer.run();
+            } catch (RuntimeException error) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Bootstrap observer failed", error);
+            }
+        }
     }
 
     /** Set the stock greeting once through the login script's supported customization path. */

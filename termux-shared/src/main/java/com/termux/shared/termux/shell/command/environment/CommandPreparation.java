@@ -68,14 +68,13 @@ public final class CommandPreparation {
         return result;
     }
 
-    static Path resolveDirectory(Path home, @Nullable String value, @Nullable Path recoveryDirectory) throws IOException {
-        if (value != null && value.isEmpty() && recoveryDirectory == null) {
+    static Path resolveDirectory(Path home, @Nullable String value) throws IOException {
+        if (value != null && value.isEmpty()) {
             throw new IOException("The working directory is empty");
         }
-        if (value == null && recoveryDirectory == null) Files.createDirectories(home);
+        if (value == null) Files.createDirectories(home);
         Path directory = value == null ? home : home.resolve(value);
         if (Files.isDirectory(directory)) return directory.toAbsolutePath();
-        if (recoveryDirectory != null && Files.isDirectory(recoveryDirectory)) return recoveryDirectory.toAbsolutePath();
         throw new IOException("The requested working directory is unavailable: " + directory);
     }
 

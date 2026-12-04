@@ -207,9 +207,8 @@ public final class TermuxConstants {
          */
         public static final class TERMUX_ACTIVITY {
 
-            /** Intent extra for if termux failsafe session needs to be started and is used by {@link TERMUX_ACTIVITY} and {@link TERMUX_SERVICE#ACTION_STOP_SERVICE} */
-            public static final String EXTRA_FAILSAFE_SESSION = TermuxConstants.TERMUX_PACKAGE_NAME + ".app.failsafe_session"; // Default: "com.termux.app.failsafe_session"
-
+            /** Launcher action for an ordinary Android-native session. */
+            public static final String ACTION_OPEN_NATIVE_SHELL = TERMUX_PACKAGE_NAME + ".app.open_native_shell";
 
             /** Intent action to make termux reload its termux session styling */
             public static final String ACTION_RELOAD_STYLE = TermuxConstants.TERMUX_PACKAGE_NAME + ".app.reload_style"; // Default: "com.termux.app.reload_style"

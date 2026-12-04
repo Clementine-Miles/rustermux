@@ -4,7 +4,6 @@ import com.termux.shared.shell.command.ExecutionRequest;
 import com.termux.shared.shell.command.ExecutionRequest.Environment;
 import com.termux.shared.shell.command.ExecutionRequest.Interaction;
 import com.termux.shared.shell.command.ExecutionRequest.Privilege;
-import com.termux.shared.shell.command.ExecutionRequest.Recovery;
 
 import java.util.ArrayDeque;
 import java.util.Iterator;
@@ -12,18 +11,8 @@ import java.util.Map;
 
 /** FIFO shell requests, with bypass allowed only while Userland is waiting for Bootstrap. */
 final class SessionLaunchRequests {
-    enum Profile {
-        USERLAND, ANDROID, FAILSAFE;
-
-        ExecutionRequest request() {
-            return new ExecutionRequest(Interaction.PTY, this == USERLAND ? Environment.USERLAND : Environment.ANDROID,
-                Privilege.APPLICATION, this == FAILSAFE ? Recovery.FAILSAFE : Recovery.NORMAL, null, null, null, Map.of());
-        }
-
-        static Profile from(ExecutionRequest request) {
-            if (request.requiresBootstrap()) return USERLAND;
-            return request.recovery == Recovery.FAILSAFE ? FAILSAFE : ANDROID;
-        }
+    private static ExecutionRequest ordinaryShell(Environment environment) {
+        return new ExecutionRequest(Interaction.PTY, environment, Privilege.APPLICATION, null, null, null, Map.of());
     }
 
     private final ArrayDeque<ExecutionRequest> pending = new ArrayDeque<>();
@@ -34,7 +23,7 @@ final class SessionLaunchRequests {
         if (saved != null) {
             for (String profile : saved) {
                 try {
-                    add(Profile.valueOf(profile));
+                    add(Environment.valueOf(profile));
                 } catch (IllegalArgumentException ignored) {
                     // The saved profile may have been removed in a later version.
                 }
@@ -42,9 +31,9 @@ final class SessionLaunchRequests {
         }
     }
 
-    boolean add(Profile profile) {
+    boolean add(Environment profile) {
         if (pending.size() >= TermuxService.MAX_SESSIONS) return false;
-        pending.addLast(profile.request());
+        pending.addLast(ordinaryShell(profile));
         return true;
     }
 
@@ -62,7 +51,7 @@ final class SessionLaunchRequests {
         }
         if (bootstrapReady && initial) {
             initial = false;
-            return Profile.USERLAND.request();
+            return ordinaryShell(Environment.USERLAND);
         }
         return null;
     }
@@ -86,6 +75,6 @@ final class SessionLaunchRequests {
     }
 
     String[] savedRequests() {
-        return pending.stream().map(Profile::from).map(Profile::name).toArray(String[]::new);
+        return pending.stream().map(request -> request.profile.name()).toArray(String[]::new);
     }
 }

@@ -31,8 +31,7 @@
 
 
     <!-- Sessions and input -->
-    <string name="action_new_session">New session</string>
-    <string name="action_new_session_failsafe">New failsafe session</string>
+    <string name="action_new_session">Termux Userland Shell</string>
     <string name="title_max_terminals_reached">Session limit reached</string>
     <string name="msg_max_terminals_reached">Close an existing session before creating another.</string>
 
@@ -154,7 +153,7 @@
     <string name="settings_about">rustermux %1$s</string>
     <string name="settings_help_text">Tap a session tab to switch shells, or use the session controls to manage them. Long-press the terminal for text controls. Pinch to change text size.\n\nEdit ~/.config/rustermux/config.toml and run termux-reload-settings to apply changes. Run termux-setup-storage in a shell to configure shared storage. Built-in Android commands include termux-clipboard-get and termux-notification.</string>
     <string name="action_new_native_session">Android Native Shell</string>
-    <string name="action_new_root_session">Open Root Shell</string>
+    <string name="action_new_root_session">Authorized Root Shell</string>
     <string name="action_cancel_pending_sessions">Cancel pending sessions</string>
     <string name="confirm_root_session">Request an interactive shell from the device’s Root provider? The provider may prompt for authorization. Rustermux cannot verify the resulting privilege.</string>
     <string name="root_session_unverified_label">%1$s · Root requested</string>

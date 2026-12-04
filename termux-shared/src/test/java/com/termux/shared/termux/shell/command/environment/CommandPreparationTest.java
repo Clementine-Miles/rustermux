@@ -16,6 +16,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 
 public class CommandPreparationTest {
@@ -38,7 +39,7 @@ public class CommandPreparationTest {
         assertEquals(script, CommandPreparation.resolveExecutable(directory, "./my script", "/system/bin").normalize());
         assertThrows(IOException.class, () -> CommandPreparation.resolveExecutable(directory,
             "./missing", "/system/bin"));
-        assertThrows(IOException.class, () -> CommandPreparation.resolveDirectory(directory, "absent", null));
+        assertThrows(IOException.class, () -> CommandPreparation.resolveDirectory(directory, "absent"));
     }
 
     @Test
@@ -50,12 +51,30 @@ public class CommandPreparationTest {
     }
 
     @Test
-    public void recoveryUsesExistingAndroidDirectoryWithoutCreatingThePackageHome() throws IOException {
-        Path files = temp.getRoot().toPath();
-        Path home = files.resolve("uninstalled-home");
-        assertEquals(files, CommandPreparation.resolveDirectory(home, null, files));
-        assertEquals(files, CommandPreparation.resolveDirectory(home, "unavailable", files));
-        assertFalse(Files.exists(home));
+    public void nativeDirectoriesFallBackWithoutCreatingOrUsingUserlandPaths() throws IOException {
+        Path files = temp.newFolder("files").toPath();
+        Path cache = temp.newFolder("cache").toPath();
+        Path packageHome = files.resolve("home");
+        Files.createSymbolicLink(files.resolve("native-home"), packageHome);
+        Files.createFile(cache.resolve("native-tmp"));
+
+        NativeShellDirectories directories = NativeShellDirectories.resolve(files, cache, "missing", Path.of("/"));
+
+        assertEquals(files, directories.home());
+        assertEquals(cache, directories.temporary());
+        assertEquals(files, directories.working());
+        assertFalse(Files.exists(packageHome));
+    }
+
+    @Test
+    public void nativeDirectoriesOmitUnavailablePrivatePathsAndUseSystemWorkingDirectory() throws IOException {
+        Path blocked = temp.newFile("not a directory").toPath();
+        Path system = temp.newFolder("system").toPath();
+        NativeShellDirectories directories = NativeShellDirectories.resolve(blocked, null, "unknown", system);
+
+        assertNull(directories.home());
+        assertNull(directories.temporary());
+        assertEquals(system, directories.working());
     }
 
     @Test
@@ -102,13 +121,13 @@ public class CommandPreparationTest {
     }
 
     @Test
-    public void privilegedAndRecoveryLaunchesRejectInjectedArguments() {
+    public void privilegedLaunchesRejectNonInteractiveAndInjectedArguments() {
         assertThrows(IllegalArgumentException.class, () -> new ExecutionRequest(ExecutionRequest.Interaction.PROCESS,
             ExecutionRequest.Environment.ANDROID, ExecutionRequest.Privilege.AUTHORIZED_PROVIDER,
-            ExecutionRequest.Recovery.NORMAL, null, null, null, Map.of()));
+            null, null, null, Map.of()));
         assertThrows(IllegalArgumentException.class, () -> new ExecutionRequest(ExecutionRequest.Interaction.PTY,
-            ExecutionRequest.Environment.ANDROID, ExecutionRequest.Privilege.APPLICATION,
-            ExecutionRequest.Recovery.FAILSAFE, null, new String[]{"-c", "id"}, null, Map.of()));
+            ExecutionRequest.Environment.ANDROID, ExecutionRequest.Privilege.AUTHORIZED_PROVIDER,
+            null, new String[]{"-c", "id"}, null, Map.of()));
     }
 
     @Test
@@ -116,7 +135,7 @@ public class CommandPreparationTest {
         String[] arguments = {"original"};
         Map<String, String> variables = new HashMap<>(Map.of("VAR", "$HOME`cmd`\\\""));
         ExecutionRequest request = new ExecutionRequest(ExecutionRequest.Interaction.PROCESS,
-            ExecutionRequest.Environment.USERLAND, ExecutionRequest.Privilege.APPLICATION, ExecutionRequest.Recovery.NORMAL,
+            ExecutionRequest.Environment.USERLAND, ExecutionRequest.Privilege.APPLICATION,
             "tool", arguments, null, variables);
         arguments[0] = "mutated";
         variables.put("VAR", "changed");
