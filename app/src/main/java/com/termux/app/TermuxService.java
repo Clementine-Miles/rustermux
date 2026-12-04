@@ -379,7 +379,7 @@ public final class TermuxService extends Service {
             if (sessions.get(terminal.mHandle) != terminal) return;
             if (failure == null) {
                 sessions.started(terminal.mHandle);
-                if (onStarted != null) onStarted.run();
+                if (!mWantsToStop && onStarted != null) onStarted.run();
             } else {
                 boolean wasActive = getActiveTerminal() == terminal;
                 sessions.creationFailed(terminal.mHandle);
@@ -400,7 +400,7 @@ public final class TermuxService extends Service {
     private TerminalSession.PtyLaunch prepareTerminal(ExecutionRequest request) throws IOException {
         CommandPreparation.Prepared launch = TermuxShellEnvironment.prepare(this, request);
         return new TerminalSession.PtyLaunch(launch.executable(), launch.directory().toString(),
-            launch.terminalArguments(), launch.terminalEnvironment());
+            launch.argv(), launch.environmentVector());
     }
 
     private void showLaunchFailure(Exception failure) {

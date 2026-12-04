@@ -226,6 +226,7 @@ public final class TerminalSession extends TerminalOutput {
                 try {
                     writePty(pty);
                 } finally {
+                    mTerminalToProcessIOQueue.close();
                     ptyWorkerFinished();
                     ioFinished.countDown();
                 }
@@ -284,7 +285,7 @@ public final class TerminalSession extends TerminalOutput {
         return text.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static byte[][] encodeProcessStrings(String[] values) {
+    static byte[][] encodeProcessStrings(String[] values) {
         byte[][] encoded = new byte[values.length][];
         for (int i = 0; i < values.length; ++i) encoded[i] = encodeProcessString(values[i]);
         return encoded;
@@ -305,7 +306,10 @@ public final class TerminalSession extends TerminalOutput {
                 if (Os.poll(descriptors, PTY_POLL_MILLIS) == 0) continue;
                 int read = Os.read(pty, buffer, 0, buffer.length);
                 if (read == 0 || !mProcessToTerminalIOQueue.write(buffer, 0, read)) return;
-                if (mOutputPending.compareAndSet(false, true)) mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+                if (mOutputPending.compareAndSet(false, true) && !mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT)) {
+                    terminate(true);
+                    return;
+                }
             } catch (ErrnoException e) {
                 if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) continue;
                 if (e.errno != OsConstants.EIO) Logger.logWarn(mClient, LOG_TAG, "PTY read: " + e.getMessage());

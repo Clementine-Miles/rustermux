@@ -124,11 +124,14 @@ PTY_PROBE = r"""
 package com.termux.terminal;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 
 public class JNI {
     static native int spawn(byte[] executable, byte[] cwd, byte[][] argv, byte[][] environment,
                             int[] result, int rows, int cols, int width, int height);
+    static native int spawnWithoutTerminal(byte[] executable, byte[] cwd, byte[][] argv, byte[][] environment, int[] result);
     static native void closeMaster(int fd);
     static native int observeExit(int pid);
     static native int reap(int pid);
@@ -141,7 +144,7 @@ public class JNI {
         if (!pass) throw new AssertionError(message);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.load(args[0]);
         int[] result = new int[3];
         byte[][] argv = {
@@ -162,6 +165,19 @@ public class JNI {
         check(spawn(bytes("/nonexistent-rustermux-command"), bytes("/"), argv, new byte[0][],
               result, 24, 80, 8, 16) < 0 && result[0] == 0 && result[2] == 2,
               "exec failure reports ENOENT without transferring ownership");
+
+        byte[][] detached = {bytes("/bin/sh"), bytes("-c"),
+            bytes("test ! -t 0 && test ! -t 1 && test ! -t 2 && exit 43")};
+        check(spawnWithoutTerminal(bytes("/bin/sh"), bytes("/"), detached, new byte[0][], result) == 0,
+            "background launch");
+        check(result[0] > 0 && reap(result[0]) == 43, "background streams have no terminal");
+
+        Path script = Path.of(args[1]).resolveSibling("no-shebang");
+        Files.writeString(script, "exit 99");
+        check(script.toFile().setExecutable(true), "prepare plain text executable");
+        byte[] path = bytes(script.toString());
+        check(spawnWithoutTerminal(path, bytes("/"), new byte[][]{path}, new byte[0][], result) < 0 &&
+            result[0] == 0 && result[2] == 8, "background execution must report ENOEXEC without shell fallback");
     }
 }
 """

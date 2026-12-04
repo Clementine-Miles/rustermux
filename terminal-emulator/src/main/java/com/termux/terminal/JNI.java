@@ -11,6 +11,9 @@ final class JNI {
     static native int spawn(byte[] command, byte[] cwd, byte[][] arguments, byte[][] environment,
                             int[] result, int rows, int columns, int cellWidth, int cellHeight);
 
+    /** Same startup result with zero on success. Only the child PID transfers. */
+    static native int spawnWithoutTerminal(byte[] command, byte[] cwd, byte[][] arguments, byte[][] environment, int[] result);
+
     /** Releases a master descriptor when Java adoption fails. */
     static native void closeMaster(int fd);
 

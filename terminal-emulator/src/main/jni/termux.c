@@ -19,7 +19,7 @@
 enum LaunchOperation {
     OPEN_MASTER = 1, UNLOCK_MASTER, READ_SLAVE_NAME, STARTUP_PIPE, FORK_CHILD,
     CREATE_SESSION, OPEN_SLAVE, DUPLICATE_SLAVE, CHANGE_DIRECTORY, EXECUTE, READ_STARTUP_RESULT,
-    SET_CONTROLLING_TERMINAL
+    SET_CONTROLLING_TERMINAL, OPEN_NULL_DEVICE, DUPLICATE_PROCESS_IO
 };
 
 struct LaunchFailure {
@@ -100,36 +100,38 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
                              char *const envp[], struct winsize *size, pid_t *process_id,
                              struct LaunchFailure *failure)
 {
-    int master = open("/dev/ptmx", O_RDWR | O_CLOEXEC | O_NONBLOCK);
-    if (master < 0) return fail(failure, OPEN_MASTER, errno);
-
+    int master = -1;
     int error;
-    if (grantpt(master) < 0 || unlockpt(master) < 0) {
-        error = errno;
-        close(master);
-        return fail(failure, UNLOCK_MASTER, error);
-    }
-
     char slave_name[64];
-    error = ptsname_r(master, slave_name, sizeof(slave_name));
-    if (error != 0) {
-        if (error < 0) error = errno;
-        close(master);
-        return fail(failure, READ_SLAVE_NAME, error);
-    }
+    if (size != NULL) {
+        master = open("/dev/ptmx", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+        if (master < 0) return fail(failure, OPEN_MASTER, errno);
 
-    struct termios terminal;
-    if (tcgetattr(master, &terminal) == 0) {
-        terminal.c_iflag |= IUTF8;
-        terminal.c_iflag &= ~(IXON | IXOFF);
-        tcsetattr(master, TCSANOW, &terminal);
+        if (grantpt(master) < 0 || unlockpt(master) < 0) {
+            error = errno;
+            close(master);
+            return fail(failure, UNLOCK_MASTER, error);
+        }
+        error = ptsname_r(master, slave_name, sizeof(slave_name));
+        if (error != 0) {
+            if (error < 0) error = errno;
+            close(master);
+            return fail(failure, READ_SLAVE_NAME, error);
+        }
+
+        struct termios terminal;
+        if (tcgetattr(master, &terminal) == 0) {
+            terminal.c_iflag |= IUTF8;
+            terminal.c_iflag &= ~(IXON | IXOFF);
+            tcsetattr(master, TCSANOW, &terminal);
+        }
+        ioctl(master, TIOCSWINSZ, size);
     }
-    ioctl(master, TIOCSWINSZ, size);
 
     int errors[2];
     if (pipe2(errors, O_CLOEXEC) < 0) {
         error = errno;
-        close(master);
+        if (master >= 0) close(master);
         return fail(failure, STARTUP_PIPE, error);
     }
     // The child must keep its reporting descriptor even if stdio was previously closed.
@@ -139,7 +141,7 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
         close(errors[1]);
         if (descriptor < 0) {
             close(errors[0]);
-            close(master);
+            if (master >= 0) close(master);
             return fail(failure, STARTUP_PIPE, error);
         }
         errors[1] = descriptor;
@@ -152,22 +154,22 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
         error = errno;
         close(errors[0]);
         close(errors[1]);
-        close(master);
+        if (master >= 0) close(master);
         return fail(failure, FORK_CHILD, error);
     }
     if (pid == 0) {
         close(errors[0]);
-        close(master);
+        if (master >= 0) close(master);
         sigset_t signals;
         sigfillset(&signals);
         sigprocmask(SIG_UNBLOCK, &signals, NULL);
 
         if (setsid() < 0) fail_child(errors[1], CREATE_SESSION);
-        int slave = open(slave_name, O_RDWR | O_NOCTTY);
-        if (slave < 0) fail_child(errors[1], OPEN_SLAVE);
-        if (ioctl(slave, TIOCSCTTY, 0) < 0) fail_child(errors[1], SET_CONTROLLING_TERMINAL);
+        int io = size == NULL ? open("/dev/null", O_RDWR) : open(slave_name, O_RDWR | O_NOCTTY);
+        if (io < 0) fail_child(errors[1], size == NULL ? OPEN_NULL_DEVICE : OPEN_SLAVE);
+        if (size != NULL && ioctl(io, TIOCSCTTY, 0) < 0) fail_child(errors[1], SET_CONTROLLING_TERMINAL);
         for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
-            if (dup2(slave, fd) < 0) fail_child(errors[1], DUPLICATE_SLAVE);
+            if (dup2(io, fd) < 0) fail_child(errors[1], size == NULL ? DUPLICATE_PROCESS_IO : DUPLICATE_SLAVE);
         }
         close_inherited_descriptors(errors[1], descriptor_limit);
         if (chdir(cwd) < 0) fail_child(errors[1], CHANGE_DIRECTORY);
@@ -193,10 +195,10 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
     // The pipe closes on exec, including for a successfully launched command that exits immediately.
     if (received == 0) {
         *process_id = pid;
-        return master;
+        return size == NULL ? 0 : master;
     }
 
-    close(master);
+    if (master >= 0) close(master);
     if (received != (ssize_t) sizeof(*failure)) {
         kill(pid, SIGKILL);
         fail(failure, READ_STARTUP_RESULT, received < 0 ? error : EIO);
@@ -251,10 +253,9 @@ static unsigned short pty_pixels(jint cells, jint pixels_per_cell)
     return pixels > UINT16_MAX ? UINT16_MAX : (unsigned short) pixels;
 }
 
-JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
-        JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
-        jobjectArray args, jobjectArray environment, jintArray result, jint rows, jint columns,
-        jint cell_width, jint cell_height)
+static jint spawn_process(JNIEnv *env, jbyteArray command, jbyteArray cwd,
+                          jobjectArray args, jobjectArray environment, jintArray result,
+                          struct winsize *size)
 {
     char *native_command = copy_bytes(env, command);
     char *native_cwd = NULL;
@@ -266,14 +267,9 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
 
     struct LaunchFailure failure = {0, 0};
     pid_t pid = 0;
-    int master = -1;
+    int status = -1;
     if (envp != NULL) {
-        struct winsize size = {
-            .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns,
-            .ws_xpixel = pty_pixels(columns, cell_width),
-            .ws_ypixel = pty_pixels(rows, cell_height)
-        };
-        master = create_subprocess(native_command, native_cwd, argv, envp, &size, &pid, &failure);
+        status = create_subprocess(native_command, native_cwd, argv, envp, size, &pid, &failure);
     } else if (!(*env)->ExceptionCheck(env)) {
         jclass error = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
         if (error != NULL) (*env)->ThrowNew(env, error, "Cannot allocate PTY arguments");
@@ -287,13 +283,33 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
         jint values[] = {pid, failure.operation, failure.error};
         (*env)->SetIntArrayRegion(env, result, 0, 3, values);
     }
-    if ((*env)->ExceptionCheck(env) && master >= 0) {
-        close(master);
+    if ((*env)->ExceptionCheck(env) && status >= 0) {
+        if (size != NULL) close(status);
         kill(pid, SIGKILL);
         reap_failed_child(pid);
         return -1;
     }
-    return master;
+    return status;
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
+        JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
+        jobjectArray args, jobjectArray environment, jintArray result, jint rows, jint columns,
+        jint cell_width, jint cell_height)
+{
+    struct winsize size = {
+        .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns,
+        .ws_xpixel = pty_pixels(columns, cell_width),
+        .ws_ypixel = pty_pixels(rows, cell_height)
+    };
+    return spawn_process(env, command, cwd, args, environment, result, &size);
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawnWithoutTerminal(
+        JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
+        jobjectArray args, jobjectArray environment, jintArray result)
+{
+    return spawn_process(env, command, cwd, args, environment, result, NULL);
 }
 
 JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_closeMaster(

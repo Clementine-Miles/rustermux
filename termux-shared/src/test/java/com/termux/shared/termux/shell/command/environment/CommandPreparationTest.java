@@ -97,7 +97,7 @@ public class CommandPreparationTest {
     public void keepsArgvZeroSeparateFromTheExecutable() {
         CommandPreparation.Prepared launch = new CommandPreparation.Prepared(Path.of("/"), List.of("/path/sh", ""), Map.of(), "-sh");
         assertEquals("/path/sh", launch.executable());
-        assertEquals(List.of("-sh", ""), List.of(launch.terminalArguments()));
+        assertEquals(List.of("-sh", ""), List.of(launch.argv()));
         assertEquals(List.of("/path/sh", ""), launch.command());
     }
 

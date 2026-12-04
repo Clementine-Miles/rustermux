@@ -21,7 +21,7 @@ public final class CommandPreparation {
 
     private CommandPreparation() {}
 
-    /** ProcessBuilder consumes command; native spawn consumes executable and an independent argv[0]. */
+    /** Native spawn consumes the executable path and an independent argv[0]. */
     public record Prepared(Path directory, List<String> command, Map<String, String> environment, String argv0) {
         public Prepared {
             command = List.copyOf(command);
@@ -32,13 +32,13 @@ public final class CommandPreparation {
             return command.get(0);
         }
 
-        public String[] terminalArguments() {
+        public String[] argv() {
             String[] arguments = command.toArray(new String[0]);
             arguments[0] = argv0;
             return arguments;
         }
 
-        public String[] terminalEnvironment() {
+        public String[] environmentVector() {
             return new TreeMap<>(environment).entrySet().stream()
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .toArray(String[]::new);
