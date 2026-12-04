@@ -190,28 +190,28 @@ public final class SAFAPI {
         try {
             Uri uri = documentUri(intent, "uri", false);
             ContentResolver resolver = context.getApplicationContext().getContentResolver();
-            CancellationSignal providerOpen = new CancellationSignal();
+            CancellationSignal cancellation = new CancellationSignal();
             String method = intent.getStringExtra("safmethod");
             if ("readDocument".equals(method)) {
                 ResultReturner.returnTransferData(intent, new ResultReturner.BinaryOutput() {
                     @Override
                     public void writeResult(OutputStream out) throws IOException {
-                        try (AssetFileDescriptor asset = openDocument(resolver, uri, "r", providerOpen);
+                        try (AssetFileDescriptor asset = openDocument(resolver, uri, "r", cancellation);
                              InputStream input = asset.createInputStream()) {
-                            FileUtils.copy(input, out);
+                            copyDocument(input, out, cancellation);
                         }
                     }
-                }, providerOpen, onWorkerFinished);
+                }, cancellation, onWorkerFinished);
             } else if ("writeDocument".equals(method)) {
                 ResultReturner.returnTransferData(intent, new ResultReturner.WithInput() {
                     @Override
                     public void writeResult(PrintWriter unused) throws IOException {
-                        try (AssetFileDescriptor asset = openDocument(resolver, uri, "rwt", providerOpen);
+                        try (AssetFileDescriptor asset = openDocument(resolver, uri, "rwt", cancellation);
                              OutputStream output = asset.createOutputStream()) {
-                            FileUtils.copy(in, output);
+                            copyDocument(in, output, cancellation);
                         }
                     }
-                }, providerOpen, onWorkerFinished);
+                }, cancellation, onWorkerFinished);
             } else {
                 throw new IllegalArgumentException("Unsupported SAF transfer");
             }
@@ -219,6 +219,12 @@ public final class SAFAPI {
             // The existing transport reports binary failures through status only.
             ResultReturner.returnTransferData(intent, out -> { throw new IOException(failure); }, onWorkerFinished);
         }
+    }
+
+    static void copyDocument(InputStream input, OutputStream output, CancellationSignal cancellation) throws IOException {
+        cancellation.throwIfCanceled();
+        FileUtils.copy(input, output, cancellation, null, null);
+        cancellation.throwIfCanceled();
     }
 
     private static AssetFileDescriptor openDocument(ContentResolver resolver, Uri uri, String mode,

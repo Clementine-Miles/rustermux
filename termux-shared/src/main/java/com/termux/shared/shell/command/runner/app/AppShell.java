@@ -34,18 +34,15 @@ public final class AppShell {
     }
 
     private void execute(Context context, ExecutionRequest request) {
-        int status;
         try {
             CommandPreparation.Prepared command = TermuxShellEnvironment.prepare(context, request);
-            status = NativeProcess.run(command.nativeLaunch(LaunchSpec.Interaction.PROCESS));
+            NativeProcess.run(command.nativeLaunch(LaunchSpec.Interaction.PROCESS),
+                status -> notifyExit(status, null), failure -> notifyExit(null, failure));
         } catch (IOException | RuntimeException failure) {
             notifyExit(null, failure);
-            return;
         } catch (LinkageError failure) {
             notifyExit(null, new IOException("Could not load the native process runner", failure));
-            return;
         }
-        notifyExit(status, null);
     }
 
     private void notifyExit(Integer exitCode, Exception startupFailure) {

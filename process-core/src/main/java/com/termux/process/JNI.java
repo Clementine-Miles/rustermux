@@ -1,17 +1,17 @@
 package com.termux.process;
 
-/** Native process primitives. Result fields transfer only on success. */
+/** Native process primitives. The caller owns any positive returned PID, even after a failed exec. */
 final class JNI {
 
     static {
         System.loadLibrary("termux");
     }
 
-    /** Returns a nonblocking master descriptor and fills [pid, failing operation, errno]. */
+    /** Returns a nonblocking master descriptor or -1, and fills [pid, failing operation, errno]. */
     static native int spawn(byte[] command, byte[] cwd, byte[][] arguments, byte[][] environment,
                             int[] result, int rows, int columns, int cellWidth, int cellHeight);
 
-    /** Same startup result with zero on success. Only the child PID transfers. */
+    /** Same startup result with zero on success and -1 on failure. Only the child PID transfers. */
     static native int spawnWithoutTerminal(byte[] command, byte[] cwd, byte[][] arguments, byte[][] environment, int[] result);
 
     /** Releases a master descriptor when Java adoption fails. */

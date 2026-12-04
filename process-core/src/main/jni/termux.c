@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -177,6 +178,8 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
         fail_child(errors[1], EXECUTE);
     }
 
+    // A successful fork transfers the direct child's identity even if exec fails.
+    *process_id = pid;
     close(errors[1]);
     struct pollfd startup = { .fd = errors[0], .events = POLLIN };
     int ready;
@@ -194,7 +197,6 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
 
     // The pipe closes on exec, including for a successfully launched command that exits immediately.
     if (received == 0) {
-        *process_id = pid;
         return size == NULL ? 0 : master;
     }
 
@@ -203,8 +205,13 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
         kill(pid, SIGKILL);
         fail(failure, READ_STARTUP_RESULT, received < 0 ? error : EIO);
     }
-    reap_failed_child(pid);
     return -1;
+}
+
+static void invalid_launch(JNIEnv *env, const char *message)
+{
+    jclass error = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+    if (error != NULL) (*env)->ThrowNew(env, error, message);
 }
 
 static char *copy_bytes(JNIEnv *env, jbyteArray data)
@@ -215,6 +222,11 @@ static char *copy_bytes(JNIEnv *env, jbyteArray data)
     (*env)->GetByteArrayRegion(env, data, 0, size, (jbyte *) text);
     if ((*env)->ExceptionCheck(env)) {
         free(text);
+        return NULL;
+    }
+    if (memchr(text, '\0', (size_t) size) != NULL) {
+        free(text);
+        invalid_launch(env, "Embedded NUL in native process input");
         return NULL;
     }
     text[size] = '\0';
@@ -238,6 +250,8 @@ static char **copy_strings(JNIEnv *env, jobjectArray data)
         if (bytes != NULL) {
             strings[index] = copy_bytes(env, bytes);
             (*env)->DeleteLocalRef(env, bytes);
+        } else if (!(*env)->ExceptionCheck(env)) {
+            invalid_launch(env, "Null entry in native process vector");
         }
         if (strings[index] == NULL) {
             free_strings(strings);
@@ -257,6 +271,11 @@ static jint spawn_process(JNIEnv *env, jbyteArray command, jbyteArray cwd,
                           jobjectArray args, jobjectArray environment, jintArray result,
                           struct winsize *size)
 {
+    if (command == NULL || cwd == NULL || args == NULL || environment == NULL || result == NULL ||
+        (*env)->GetArrayLength(env, args) == 0 || (*env)->GetArrayLength(env, result) < 3) {
+        invalid_launch(env, "Invalid native process input or result buffer");
+        return -1;
+    }
     char *native_command = copy_bytes(env, command);
     char *native_cwd = NULL;
     char **argv = NULL;
@@ -283,8 +302,8 @@ static jint spawn_process(JNIEnv *env, jbyteArray command, jbyteArray cwd,
         jint values[] = {pid, failure.operation, failure.error};
         (*env)->SetIntArrayRegion(env, result, 0, 3, values);
     }
-    if ((*env)->ExceptionCheck(env) && status >= 0) {
-        if (size != NULL) close(status);
+    if ((*env)->ExceptionCheck(env) && pid > 0) {
+        if (size != NULL && status >= 0) close(status);
         kill(pid, SIGKILL);
         reap_failed_child(pid);
         return -1;

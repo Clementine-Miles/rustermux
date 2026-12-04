@@ -180,10 +180,10 @@ public final class ResultReturner {
         returnTransferData(intent, result, null, onWorkerFinished);
     }
 
-    /** Cancels a pending provider open when the response deadline expires. */
-    public static void returnTransferData(Intent intent, ResultWriter result, CancellationSignal providerOpen,
+    /** Requests cancellation of provider and stream work when the response deadline expires. */
+    public static void returnTransferData(Intent intent, ResultWriter result, CancellationSignal cancellation,
                                           Runnable onWorkerFinished) {
-        returnData(null, intent, result, false, providerOpen, onWorkerFinished);
+        returnData(null, intent, result, false, cancellation, onWorkerFinished);
     }
 
     public static int activeTransfers() {
@@ -197,7 +197,7 @@ public final class ResultReturner {
     }
 
     private static void returnData(Object caller, Intent intent, ResultWriter result, boolean errorResult,
-                                   CancellationSignal providerOpen, Runnable onWorkerFinished) {
+                                   CancellationSignal cancellation, Runnable onWorkerFinished) {
         Activity activity = caller instanceof Activity ? (Activity) caller : null;
         if (!hasOutputSocket(intent)) {
             if (activity != null) activity.finish();
@@ -243,7 +243,7 @@ public final class ResultReturner {
             // Hold the accounting lock until execute() accepts the worker. An immediate
             // worker exit can only decrement the count after admission is recorded here.
             synchronized (ACTIVE) {
-                RESPONSES.execute(() -> runResponse(intent, result, errorResult, providerOpen,
+                RESPONSES.execute(() -> runResponse(intent, result, errorResult, cancellation,
                     timeoutSeconds, completion));
                 if (onWorkerFinished != null) activeTransfers++;
             }
@@ -258,7 +258,7 @@ public final class ResultReturner {
     }
 
     private static void runResponse(Intent intent, ResultWriter result, boolean errorResult,
-                                    CancellationSignal providerOpen, int timeoutSeconds,
+                                    CancellationSignal cancellation, int timeoutSeconds,
                                     ResponseCompletion completion) {
         ResponseSockets sockets = new ResponseSockets();
         ScheduledFuture<?> deadline = null;
@@ -271,7 +271,7 @@ public final class ResultReturner {
                     try {
                         completion.deadlineExpired();
                     } finally {
-                        if (providerOpen != null) providerOpen.cancel();
+                        if (cancellation != null) cancellation.cancel();
                     }
                 }
             }, timeoutSeconds, TimeUnit.SECONDS);

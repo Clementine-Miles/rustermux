@@ -2,11 +2,16 @@ package com.termux.api.apis;
 
 import android.app.Application;
 import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
@@ -14,6 +19,16 @@ import static org.junit.Assert.assertThrows;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 34)
 public class SAFApiTest {
+    @Test
+    public void cancelledDocumentTransferLeavesTheOutputUntouched() {
+        CancellationSignal cancellation = new CancellationSignal();
+        cancellation.cancel();
+        var input = new ByteArrayInputStream(new byte[]{1, 2, 3});
+        var output = new ByteArrayOutputStream();
+        assertThrows(OperationCanceledException.class, () -> SAFAPI.copyDocument(input, output, cancellation));
+        assertEquals(0, output.size());
+    }
+
     @Test
     public void bareGrantResolvesToItsRootDocument() {
         Uri tree = Uri.parse("content://provider/tree/primary%3ADocuments");

@@ -167,8 +167,9 @@ public class JNI {
         }
 
         check(spawn(bytes("/nonexistent-rustermux-command"), bytes("/"), argv, new byte[0][],
-              result, 24, 80, 8, 16) < 0 && result[0] == 0 && result[2] == 2,
-              "exec failure reports ENOENT without transferring ownership");
+              result, 24, 80, 8, 16) < 0 && result[0] > 0 && result[2] == 2,
+              "exec failure reports ENOENT and transfers only child ownership");
+        check(reap(result[0], status) == 0 && status[0] == 127, "failed PTY launch has a waitable child");
 
         byte[][] detached = {bytes("/bin/sh"), bytes("-c"),
             bytes("test ! -t 0 && test ! -t 1 && test ! -t 2 && exit 43")};
@@ -181,7 +182,21 @@ public class JNI {
         check(script.toFile().setExecutable(true), "prepare plain text executable");
         byte[] path = bytes(script.toString());
         check(spawnWithoutTerminal(path, bytes("/"), new byte[][]{path}, new byte[0][], result) < 0 &&
-            result[0] == 0 && result[2] == 8, "background execution must report ENOEXEC without shell fallback");
+            result[0] > 0 && result[2] == 8, "background execution must report ENOEXEC without shell fallback");
+        check(reap(result[0], status) == 0 && status[0] == 127, "failed background launch has a waitable child");
+
+        try {
+            spawnWithoutTerminal(bytes("/bin/sh"), bytes("/"), detached, new byte[0][], new int[2]);
+            throw new AssertionError("short startup result buffer accepted");
+        } catch (IllegalArgumentException expected) {
+            // Invalid bridge inputs fail before creating a child.
+        }
+        try {
+            spawnWithoutTerminal(bytes("/bin/sh"), bytes("/"), new byte[][]{bytes("sh\0x")}, new byte[0][], result);
+            throw new AssertionError("embedded NUL accepted");
+        } catch (IllegalArgumentException expected) {
+            // The native bridge also validates direct inputs.
+        }
     }
 }
 """

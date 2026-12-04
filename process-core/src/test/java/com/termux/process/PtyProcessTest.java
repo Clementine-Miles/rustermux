@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -16,6 +17,15 @@ import static org.junit.Assert.assertTrue;
 public class PtyProcessTest {
     @Test
     public void cancellationDuringPreparationReportsStartupAndReleasesExactlyOnce() throws Exception {
+        checkCancellationBeforeSpawn(process -> assertEquals(PtyProcess.Termination.ACCEPTED, process.terminate(true)));
+    }
+
+    @Test
+    public void closingTransportDuringPreparationPreventsPtyAdoption() throws Exception {
+        checkCancellationBeforeSpawn(PtyProcess::closeTransport);
+    }
+
+    private static void checkCancellationBeforeSpawn(Consumer<PtyProcess> cancel) throws Exception {
         var preparing = new CountDownLatch(1);
         var resume = new CountDownLatch(1);
         var released = new CountDownLatch(1);
@@ -47,7 +57,7 @@ public class PtyProcessTest {
 
         try {
             assertTrue(preparing.await(5, TimeUnit.SECONDS));
-            assertEquals(PtyProcess.Termination.ACCEPTED, process.terminate(true));
+            cancel.accept(process);
             assertEquals(PtyProcess.State.TERMINATION_REQUESTED, process.snapshot().state());
         } finally {
             resume.countDown();

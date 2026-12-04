@@ -117,12 +117,10 @@ public final class PtyProcess {
                 size.rows(), size.columns(), size.cellWidth(), size.cellHeight());
             if (descriptor < 0) throw new ProcessLaunchException(created[1], created[2]);
         } catch (IOException | RuntimeException failure) {
-            reportStartupFailure(failure);
-            releaseIfFinished();
+            finishFailedStartup(failure, created[0], waited);
             return;
         } catch (LinkageError failure) {
-            reportStartupFailure(new IOException("Could not load the native process runner", failure));
-            releaseIfFinished();
+            finishFailedStartup(new IOException("Could not load the native process runner", failure), created[0], waited);
             return;
         }
 
@@ -205,6 +203,18 @@ public final class PtyProcess {
             state = State.START_FAILED;
         }
         reportStartup(failure);
+    }
+
+    private void finishFailedStartup(Exception failure, int childPid, int[] waited) {
+        if (childPid > 0) {
+            synchronized (this) {
+                pid = childPid;
+                child = Child.CHILD_REAP_PENDING;
+            }
+        }
+        reportStartupFailure(failure);
+        if (childPid > 0) reapChild(childPid, waited);
+        releaseIfFinished();
     }
 
     private boolean reportStartup(Exception failure) {
@@ -290,6 +300,7 @@ public final class PtyProcess {
     public void closeTransport() {
         boolean closed;
         synchronized (this) {
+            if (state == State.STARTING) state = State.TERMINATION_REQUESTED;
             transportStopping = true;
             input.discard();
             output.close();
@@ -321,8 +332,7 @@ public final class PtyProcess {
         return true;
     }
 
-    private void waitForExit(int childPid, int[] waited, CountDownLatch readerFinished,
-                             CountDownLatch ioFinished, boolean launchDelivered) {
+    private NativeProcess.ExitStatus reapChild(int childPid, int[] waited) {
         int observed = JNI.observeExit(childPid);
         int result;
         synchronized (this) {
@@ -344,7 +354,12 @@ public final class PtyProcess {
         if (result < 0 && result != -OsConstants.ECHILD) {
             LOG.warning("Could not confirm PTY child reap (errno " + (-result) + ")");
         }
+        return status;
+    }
 
+    private void waitForExit(int childPid, int[] waited, CountDownLatch readerFinished,
+                             CountDownLatch ioFinished, boolean launchDelivered) {
+        NativeProcess.ExitStatus status = reapChild(childPid, waited);
         input.discard();
         boolean interrupted = false;
         try {
