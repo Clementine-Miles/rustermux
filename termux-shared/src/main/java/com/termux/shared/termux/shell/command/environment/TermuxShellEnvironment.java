@@ -27,22 +27,18 @@ import java.util.TreeMap;
 public final class TermuxShellEnvironment {
     private static final String LOG_TAG = "TermuxShellEnvironment";
     public static final List<String> LOGIN_SHELL_BINARIES = List.of("login", "bash", "zsh", "fish", "sh");
-    private static final List<String> ROOT_PROVIDERS = List.of("/system/bin/su", "/system/xbin/su");
     private static final String APP_VARIABLE = "TERMUX_APP__";
 
     private TermuxShellEnvironment() {}
 
     public static CommandPreparation.Prepared prepare(Context context, ExecutionRequest request) throws IOException {
+        if (request.privilege != ExecutionRequest.Privilege.APPLICATION)
+            throw new IllegalArgumentException("Privileged provider preparation belongs to the application");
         try {
             boolean userland = request.requiresBootstrap();
-            boolean root = request.privilege == ExecutionRequest.Privilege.AUTHORIZED_PROVIDER;
             Map<String, String> environment;
             Path directory;
-            if (root) {
-                // Start the provider at a system directory with no app-owned startup or loader paths.
-                environment = new TreeMap<>(Map.of("PATH", "/system/bin:/system/xbin", "TERM", "xterm-256color"));
-                directory = Path.of("/");
-            } else if (userland) {
+            if (userland) {
                 environment = buildUserlandEnvironment(context);
                 environment.putAll(request.environment);
                 directory = CommandPreparation.resolveDirectory(TermuxConstants.TERMUX_HOME_DIR.toPath(),
@@ -63,8 +59,7 @@ public final class TermuxShellEnvironment {
             String executable = request.executable;
             boolean login = executable == null && userland && request.interaction == ExecutionRequest.Interaction.PTY;
             if (executable == null) {
-                if (root) executable = findRootProvider();
-                else if (request.interaction == ExecutionRequest.Interaction.PROCESS)
+                if (request.interaction == ExecutionRequest.Interaction.PROCESS)
                     throw new IOException("No executable was specified");
                 else executable = userland ? findLoginShell() : "/system/bin/sh";
             }
@@ -79,14 +74,6 @@ public final class TermuxShellEnvironment {
         } catch (InvalidPathException invalid) {
             throw new IOException("The requested executable or working directory is invalid", invalid);
         }
-    }
-
-    private static String findRootProvider() throws IOException {
-        for (String name : ROOT_PROVIDERS) {
-            Path provider = Path.of(name);
-            if (Files.isRegularFile(provider) && Files.isExecutable(provider)) return name;
-        }
-        throw new IOException("No accessible Root provider was found");
     }
 
     private static String findLoginShell() throws IOException {

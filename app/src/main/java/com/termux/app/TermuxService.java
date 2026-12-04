@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Resources;
 import android.net.wifi.WifiManager;
@@ -46,6 +47,7 @@ import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.process.LaunchSpec;
 import com.termux.process.ProcessLaunchException;
+import com.termux.process.PtyProcess;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -80,6 +82,7 @@ public final class TermuxService extends Service {
     private final Runnable configObserver = this::applyCursorStyle;
 
     public static final int MAX_SESSIONS = 8;
+    private static final InteractiveProcessBudget INTERACTIVE_PROCESSES = new InteractiveProcessBudget(MAX_SESSIONS);
     private static final int INITIAL_COLUMNS = 80;
     private static final int INITIAL_ROWS = 24;
 
@@ -179,7 +182,7 @@ public final class TermuxService extends Service {
         Logger.logVerbose(LOG_TAG, "onDestroy");
 
         config.removeObserver(configObserver);
-        if (tasks.isEmpty() && activeSafTransfers == 0 && hasInitializedPrefix())
+        if (INTERACTIVE_PROCESSES.isIdle() && tasks.isEmpty() && activeSafTransfers == 0 && hasInitializedPrefix())
             TermuxShellUtils.cleanTemporaryFilesOnExit(config.snapshot().get(ConfigKeys.TMP_CLEANUP_DAYS));
 
         actionReleaseWakeLock(false);
@@ -189,6 +192,7 @@ public final class TermuxService extends Service {
         }
 
 
+        detachActivity(activityClient);
         runStopForeground();
         super.onDestroy();
     }
@@ -231,6 +235,7 @@ public final class TermuxService extends Service {
         mWantsToStop = true;
         stopSessions();
         if (activityClient != null) activityClient.onServiceStopping();
+        detachActivity(activityClient);
         requestStopService();
     }
 
@@ -239,13 +244,14 @@ public final class TermuxService extends Service {
         for (SessionInfo session : sessions.snapshot()) {
             TerminalSession terminal = sessions.get(session.id);
             if (terminal == null) continue;
-            if (sessions.close(session.id)) continue;
             TerminalSession.Termination outcome = terminal.terminate(true);
+            terminal.detachProcessCallbacks();
             if (outcome == TerminalSession.Termination.PERMISSION_DENIED ||
                 outcome == TerminalSession.Termination.UNAVAILABLE) {
                 Logger.logWarn(LOG_TAG, "Terminal PTY is closing with child termination " + outcome);
             }
         }
+        sessions.clear();
         for (AppShell task : tasks) task.detach();
         tasks.clear();
     }
@@ -320,7 +326,8 @@ public final class TermuxService extends Service {
             directory == null && !background ? defaultWorkingDirectory() : directory, Map.of());
 
         if (background) startBackground(request);
-        else startTerminal(request, null, this::startTermuxActivity);
+        else if (!startTerminal(request, null, this::startTermuxActivity) && !mWantsToStop)
+            Logger.showToast(this, getString(R.string.msg_max_terminals_reached), true);
     }
 
     private boolean hasInitializedPrefix() {
@@ -360,7 +367,8 @@ public final class TermuxService extends Service {
     }
 
     // Only the positive button of the currently visible Activity calls this method.
-    boolean openAuthorizedRootSession() {
+    boolean openAuthorizedRootSession(TermuxActivity activity, DialogInterface confirmation) {
+        if (!activity.consumeRootConfirmation(this, confirmation) || mWantsToStop) return false;
         return startTerminal(new ExecutionRequest(Interaction.PTY, Environment.ANDROID,
             Privilege.AUTHORIZED_PROVIDER, null, null, null, Map.of()), null, null);
     }
@@ -372,6 +380,8 @@ public final class TermuxService extends Service {
     private boolean startTerminal(ExecutionRequest request, @Nullable String name, @Nullable Runnable onStarted) {
         if (mWantsToStop || sessions.size() >= MAX_SESSIONS) return false;
         Context app = getApplicationContext();
+        InteractiveProcessBudget.Lease lease = INTERACTIVE_PROCESSES.tryAcquire();
+        if (lease == null) return false;
         TerminalSession previous = getActiveTerminal();
         TerminalSession terminal = new TerminalSession(config.snapshot().get(ConfigKeys.TRANSCRIPT_ROWS), terminalClient);
         sessions.create(terminal.mHandle, name, terminal, request.privilege, request.profile);
@@ -392,13 +402,14 @@ public final class TermuxService extends Service {
                 notifySessionsChanged();
                 updateNotification();
             }
-        }, () -> {});
+        }, lease::close);
         notifySessionsChanged();
         updateNotification();
         return true;
     }
 
     private static LaunchSpec prepareTerminal(Context app, ExecutionRequest request) throws IOException {
+        if (request.privilege == Privilege.AUTHORIZED_PROVIDER) return RootShellProvider.prepare();
         CommandPreparation.Prepared launch = TermuxShellEnvironment.prepare(app, request);
         return launch.nativeLaunch(LaunchSpec.Interaction.PTY);
     }
@@ -406,6 +417,14 @@ public final class TermuxService extends Service {
     private void showLaunchFailure(Exception failure) {
         Logger.logWarn(LOG_TAG, "Could not start command: " + failure.getClass().getSimpleName());
         Logger.showToast(this, getString(R.string.error_starting_session) + " " + failure.getMessage(), true);
+    }
+
+    public void onTerminalTransportClosed(@NonNull TerminalSession terminal) {
+        if (terminal.processSnapshot().child() == PtyProcess.Child.CHILD_REAP_PENDING &&
+            sessions.disconnected(terminal.mHandle)) {
+            notifySessionsChanged();
+            updateNotification();
+        }
     }
 
     public void onTerminalProcessFinished(@NonNull TerminalSession terminal) {
@@ -459,13 +478,19 @@ public final class TermuxService extends Service {
         if (terminal == null) return false;
         if (sessions.isStarting(id)) {
             TerminalSession.Termination outcome = terminal.terminate(true);
-            return outcome == TerminalSession.Termination.ACCEPTED || outcome == TerminalSession.Termination.CLEANUP_PENDING;
+            if (outcome == TerminalSession.Termination.UNAVAILABLE) return false;
+            sessions.creationFailed(id);
+            terminal.detachProcessCallbacks();
+            notifySessionsChanged();
+            updateNotification();
+            return true;
         }
         if (!sessions.terminating(id)) return false;
         boolean root = sessions.requestsRoot(id);
         TerminalSession.Termination outcome = terminal.terminate(root);
-        if (outcome == TerminalSession.Termination.PERMISSION_DENIED && root) {
-            Logger.showToast(this, getString(R.string.root_session_cleanup_pending), true);
+        if (!root && outcome == TerminalSession.Termination.PERMISSION_DENIED) terminal.terminate(true);
+        if (outcome == TerminalSession.Termination.PERMISSION_DENIED || root && outcome == TerminalSession.Termination.UNAVAILABLE) {
+            Logger.showToast(this, getString(R.string.session_cleanup_pending), true);
         } else if (outcome != TerminalSession.Termination.ACCEPTED &&
             outcome != TerminalSession.Termination.ALREADY_EXITED &&
             outcome != TerminalSession.Termination.CLEANUP_PENDING) {
@@ -476,12 +501,18 @@ public final class TermuxService extends Service {
         return true;
     }
 
-    public boolean isSessionStarting(String id) {
-        return sessions.isStarting(id);
+    public boolean canTerminateSession(String id) {
+        return sessions.canTerminate(id);
+    }
+
+    public boolean canCloseSession(String id) {
+        return sessions.canClose(id);
     }
 
     public void closeSession(String id) {
+        TerminalSession terminal = sessions.get(id);
         if (sessions.close(id)) {
+            if (terminal != null) terminal.detachProcessCallbacks();
             notifySessionsChanged();
             updateNotification();
         }

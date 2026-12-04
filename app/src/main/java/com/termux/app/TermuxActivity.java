@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
@@ -340,6 +341,17 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         TermuxCrashUtils.notifyLastCrash(this);
 
         mIsOnResumeAfterOnCreate = false;
+        mRootAuthorizationActive = true;
+    }
+
+    @Override
+    protected void onPause() {
+        mRootAuthorizationActive = false;
+        if (mRootConfirmation != null) {
+            mRootConfirmation.dismiss();
+            mRootConfirmation = null;
+        }
+        super.onPause();
     }
 
     @Override
@@ -452,25 +464,48 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
                 showSessionLimit();
                 return;
             }
-            if (mTermuxService.createSession(request)) mTerminalView.requestFocus();
+            if (!mTermuxService.createSession(request)) {
+                if (!mTermuxService.wantsToStop()) showSessionLimit();
+                return;
+            }
+            if (mTermuxService.getActiveTerminal() != null) mTerminalView.requestFocus();
         }
         if (mSessionRequests.needsBootstrap() && bootstrap == BootstrapState.UNAVAILABLE) {
             TermuxInstaller.startBootstrap(this);
         }
     }
 
+    private boolean mRootAuthorizationActive;
+    private AlertDialog mRootConfirmation;
+
     private void confirmRootShell() {
-        if (mTermuxService == null || !mIsVisible) return;
+        if (!mRootAuthorizationActive || mTermuxService == null || mRootConfirmation != null) return;
         TermuxService authorizedService = mTermuxService;
-        new AlertDialog.Builder(this).setTitle(R.string.action_new_root_session)
+        AlertDialog confirmation = new AlertDialog.Builder(this).setTitle(R.string.action_new_root_session)
             .setMessage(R.string.confirm_root_session)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.action_new_root_session, (dialog, which) -> {
-                if (mIsVisible && !isFinishing() && !isDestroyed() && mTermuxService == authorizedService &&
-                    !authorizedService.openAuthorizedRootSession()) {
+                if (isCurrentRootConfirmation(authorizedService, dialog) &&
+                    !authorizedService.openAuthorizedRootSession(this, dialog) && !authorizedService.wantsToStop())
                     showSessionLimit();
-                }
-            }).show();
+            }).create();
+        mRootConfirmation = confirmation;
+        confirmation.setOnDismissListener(dialog -> {
+            if (mRootConfirmation == dialog) mRootConfirmation = null;
+        });
+        confirmation.show();
+    }
+
+    private boolean isCurrentRootConfirmation(TermuxService service, DialogInterface confirmation) {
+        return mRootAuthorizationActive && mIsVisible && !isFinishing() && !isDestroyed() &&
+            mTermuxService == service && mRootConfirmation != null &&
+            mRootConfirmation == confirmation && mRootConfirmation.isShowing();
+    }
+
+    boolean consumeRootConfirmation(TermuxService service, DialogInterface confirmation) {
+        if (!isCurrentRootConfirmation(service, confirmation)) return false;
+        mRootConfirmation = null;
+        return true;
     }
 
     @Override
@@ -638,9 +673,14 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     private void showSessionActions(String id) {
         TerminalSession terminal = mTermuxService == null ? null : mTermuxService.getTerminal(id);
         if (terminal == null) return;
+        boolean canTerminate = mTermuxService.canTerminateSession(id);
+        boolean canClose = mTermuxService.canCloseSession(id);
         CharSequence[] actions = {getText(R.string.title_rename_session), getText(R.string.action_move_session_left),
-            getText(R.string.action_move_session_right), getText(R.string.action_reset_terminal),
-            getText((terminal.isRunning() || mTermuxService.isSessionStarting(id)) ? R.string.action_terminate_session : R.string.action_close_session)};
+            getText(R.string.action_move_session_right), getText(R.string.action_reset_terminal)};
+        if (canTerminate || canClose) {
+            actions = Arrays.copyOf(actions, actions.length + 1);
+            actions[actions.length - 1] = getText(canTerminate ? R.string.action_terminate_session : R.string.action_close_session);
+        }
         new AlertDialog.Builder(this).setTitle(R.string.action_manage_session).setItems(actions, (dialog, index) -> {
             if (mTermuxService == null || mTermuxService.getTerminal(id) == null) return;
             switch (index) {
@@ -649,8 +689,8 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
                 case 2: mTermuxService.moveSession(id, 1); break;
                 case 3: onResetTerminalSession(terminal); break;
                 case 4:
-                    if (terminal.isRunning() || mTermuxService.isSessionStarting(id)) showKillSessionDialog(terminal);
-                    else mTermuxService.closeSession(id);
+                    if (mTermuxService.canTerminateSession(id)) showKillSessionDialog(terminal);
+                    else if (mTermuxService.canCloseSession(id)) mTermuxService.closeSession(id);
                     break;
             }
         }).show();
@@ -758,7 +798,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             case PREVIOUS: service.selectNeighbor(-1); break;
             case NEXT: service.selectNeighbor(1); break;
             case RENAME: mTermuxTerminalSessionActivityClient.renameSession(active); break;
-            case TERMINATE: if (active != null && (active.isRunning() || service.isSessionStarting(active.mHandle))) showKillSessionDialog(active); break;
+            case TERMINATE: if (active != null && service.canTerminateSession(active.mHandle)) showKillSessionDialog(active); break;
             case CLOSE: if (active != null) service.closeSession(active.mHandle); break;
             case MOVE_LEFT: if (active != null) service.moveSession(active.mHandle, -1); break;
             case MOVE_RIGHT: if (active != null) service.moveSession(active.mHandle, 1); break;

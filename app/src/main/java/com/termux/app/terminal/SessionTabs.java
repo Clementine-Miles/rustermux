@@ -97,6 +97,7 @@ public final class SessionTabs extends LinearLayout {
             if (info.privilege == Privilege.AUTHORIZED_PROVIDER)
                 label = context.getString(R.string.root_session_unverified_label, label);
             if (info.state == SessionRegistry.State.EXITED) label = context.getString(R.string.finished_session_name, label);
+            else if (info.state == SessionRegistry.State.DISCONNECTED) label = context.getString(R.string.disconnected_session_name, label);
             else if (info.state == SessionRegistry.State.TERMINATING) label = context.getString(R.string.terminating_session_name, label);
             else if (info.state == SessionRegistry.State.CREATED) label = context.getString(R.string.starting_session_name, label);
             tab.setText(label);

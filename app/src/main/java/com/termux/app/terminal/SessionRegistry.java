@@ -13,7 +13,7 @@ import androidx.annotation.Nullable;
 public final class SessionRegistry<T> {
 
     public enum State {
-        CREATED, RUNNING, EXITED, TERMINATING, REMOVED
+        CREATED, RUNNING, EXITED, TERMINATING, DISCONNECTED, REMOVED
     }
 
     public static final class SessionInfo {
@@ -150,13 +150,33 @@ public final class SessionRegistry<T> {
         return transition(id, State.TERMINATING, State.RUNNING);
     }
 
+    public boolean disconnected(String id) {
+        return transition(id, State.TERMINATING, State.DISCONNECTED);
+    }
+
     public boolean exited(String id) {
-        return transition(id, State.RUNNING, State.EXITED) || transition(id, State.TERMINATING, State.EXITED);
+        return transition(id, State.RUNNING, State.EXITED) ||
+            transition(id, State.TERMINATING, State.EXITED) ||
+            transition(id, State.DISCONNECTED, State.EXITED);
+    }
+
+    public boolean canTerminate(String id) {
+        int index = indexOf(id);
+        if (index < 0) return false;
+        State state = entries.get(index).state;
+        return state == State.CREATED || state == State.RUNNING;
+    }
+
+    public boolean canClose(String id) {
+        int index = indexOf(id);
+        if (index < 0) return false;
+        State state = entries.get(index).state;
+        return state == State.EXITED || state == State.DISCONNECTED;
     }
 
     public boolean close(String id) {
         int index = indexOf(id);
-        if (index < 0 || entries.get(index).state != State.EXITED) return false;
+        if (!canClose(id)) return false;
         remove(index);
         return true;
     }

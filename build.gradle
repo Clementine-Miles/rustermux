@@ -34,6 +34,7 @@ subprojects { module ->
             android.ndkVersion = ndkRevision
             android.defaultConfig.minSdk = minSdkLevel
             android.enableKotlin = false
+            android.testBuildType = "release"
             if (application) android.defaultConfig.targetSdk = targetSdkLevel
             else android.testOptions.targetSdk = targetSdkLevel
             android.defaultConfig.ndk.abiFilters.add(abi)

@@ -50,7 +50,7 @@ jobs:
           log="$RUNNER_TEMP/rustermux-release.log"
           central=()
           for attempt in 1 2 3; do
-            if ./gradlew --console=plain --configuration-cache "${central[@]}" clean :app:stageReleaseApk testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest 2>&1 | tee "$log"; then
+            if ./gradlew --console=plain --configuration-cache "${central[@]}" clean :app:stageReleaseApk :app:testReleaseUnitTest :termux-shared:testReleaseUnitTest :terminal-emulator:testReleaseUnitTest :process-core:testReleaseUnitTest lintRelease :termux-shared:assembleReleaseAndroidTest 2>&1 | tee "$log"; then
               exit 0
             else
               result=$?

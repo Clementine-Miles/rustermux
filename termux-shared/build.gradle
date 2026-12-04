@@ -9,7 +9,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    testBuildType = "release"
 
     externalNativeBuild {
         ndkBuild {

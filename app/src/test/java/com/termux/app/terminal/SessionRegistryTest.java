@@ -55,6 +55,20 @@ public class SessionRegistryTest {
     }
 
     @Test
+    public void transportClosureAllowsDismissalBeforeTheChildExits() {
+        SessionRegistry<String> sessions = new SessionRegistry<>();
+        sessions.create("provider", null, "provider PTY");
+        assertTrue(sessions.started("provider"));
+        assertTrue(sessions.terminating("provider"));
+        assertFalse(sessions.canClose("provider"));
+        assertTrue(sessions.disconnected("provider"));
+        assertEquals(SessionRegistry.State.DISCONNECTED, sessions.snapshot().get(0).state);
+        assertFalse(sessions.canTerminate("provider"));
+        assertTrue(sessions.close("provider"));
+        assertFalse(sessions.exited("provider"));
+    }
+
+    @Test
     public void snapshotsAreOrderedAndIndependentOfLaterUpdates() {
         SessionRegistry<String> sessions = new SessionRegistry<>();
         sessions.create("old", "before", "first PTY");

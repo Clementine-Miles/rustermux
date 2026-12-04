@@ -6,6 +6,8 @@ import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
 
 import com.termux.view.TerminalView;
+import com.termux.process.NativeProcess;
+import com.termux.process.PtyProcess;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -53,13 +55,25 @@ public class TerminalAutofillTest {
         TerminalSession session = new TerminalSession(null, null);
         // The actual autofill target and input queue are used. This fixture substitutes a child
         // identity without invoking the Android PTY native library from Robolectric.
-        ReflectionHelpers.setField(session, "mShellPid", pid);
+        PtyProcess process = new PtyProcess(new PtyProcess.Geometry(80, 24, 8, 16), ignored -> false,
+            new PtyProcess.Listener() {
+                @Override public void onStartup(Exception failure) {}
+                @Override public void onOutputAvailable() {}
+                @Override public void onTransportClosed() {}
+                @Override public void onExit(NativeProcess.ExitStatus exit) {}
+            }, () -> {});
+        ReflectionHelpers.setField(process, "pid", pid);
+        ReflectionHelpers.setField(process, "transport", PtyProcess.Transport.PTY_OPEN);
+        ReflectionHelpers.setField(session, "mProcess", process);
         return session;
     }
 
     private static int readQueuedInput(TerminalSession session, byte[] result) {
-        ByteQueue queue = ReflectionHelpers.getField(session, "mTerminalToProcessIOQueue");
-        return queue.read(result, false);
+        PtyProcess process = ReflectionHelpers.getField(session, "mProcess");
+        Object queue = ReflectionHelpers.getField(process, "input");
+        return ReflectionHelpers.callInstanceMethod(queue, "read",
+            ReflectionHelpers.ClassParameter.from(byte[].class, result),
+            ReflectionHelpers.ClassParameter.from(boolean.class, false));
     }
 
     @Implements(AutofillManager.class)

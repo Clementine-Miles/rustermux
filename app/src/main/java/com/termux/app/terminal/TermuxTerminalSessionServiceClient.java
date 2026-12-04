@@ -29,6 +29,11 @@ public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSess
     }
 
     @Override
+    public void onSessionTransportClosed(@NonNull TerminalSession session) {
+        service.onTerminalTransportClosed(session);
+    }
+
+    @Override
     public Integer getTerminalCursorStyle() {
         return service.getCursorStyle();
     }
