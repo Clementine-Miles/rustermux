@@ -4,10 +4,11 @@ import android.content.Context;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.util.Map;
 import java.util.Properties;
 
-/** Maps bundled TOML palettes or TOML custom colors to the terminal color scheme. */
+/** Maps bundled and custom palettes to the terminal color scheme. */
 public final class TerminalPalette {
     private TerminalPalette() {}
 
@@ -21,7 +22,7 @@ public final class TerminalPalette {
             put(colors, "cursor", snapshot.get(ConfigKeys.TERMINAL_CURSOR));
             putAnsi(colors, snapshot.get(ConfigKeys.ANSI_COLORS));
         } else {
-            try (InputStream input = context.getAssets().open("rustermux/palettes/" + theme + ".toml")) {
+            try (InputStream input = context.getAssets().open("rustermux/palettes/" + theme + ".properties")) {
                 colors = decode(TermuxConfig.readUtf8(input));
             }
         }
@@ -30,28 +31,20 @@ public final class TerminalPalette {
     }
 
     static Properties decode(String source) throws IOException {
-        TomlDocument palette = new TomlDocument(source);
-        Object background = palette.parsed.get("background");
-        Object foreground = palette.parsed.get("foreground");
-        Object cursor = palette.parsed.get("cursor");
-        Map<String, String> ansi = ConfigKeys.ANSI_COLORS.decoder.apply(palette.parsed.get("ansi"));
-        if (!valid(background) || !valid(foreground) || (cursor != null && !valid(cursor)) ||
-            ansi == null || ansi.size() != 16) {
+        Properties colors = new Properties();
+        colors.load(new StringReader(source));
+        if (!valid(colors.getProperty("background")) || !valid(colors.getProperty("foreground"))
+            || (colors.containsKey("cursor") && !valid(colors.getProperty("cursor")))) {
             throw new IOException("Invalid bundled terminal palette");
         }
         for (int i = 0; i < 16; i++) {
-            if (!ansi.containsKey(Integer.toString(i))) throw new IOException("Missing bundled ANSI index " + i);
+            if (!valid(colors.getProperty("color" + i))) throw new IOException("Invalid bundled ANSI index " + i);
         }
-        Properties colors = new Properties();
-        put(colors, "background", (String) background);
-        put(colors, "foreground", (String) foreground);
-        if (cursor != null) put(colors, "cursor", (String) cursor);
-        putAnsi(colors, ansi);
         return colors;
     }
 
-    private static boolean valid(Object value) {
-        return value instanceof String && ConfigKeys.isColor((String) value);
+    private static boolean valid(String value) {
+        return value != null && ConfigKeys.isColor(value);
     }
 
     private static void put(Properties properties, String key, String value) {

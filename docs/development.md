@@ -2,7 +2,7 @@
 
 ## Release build and verification
 
-Use a stable JDK 25, Android SDK Platform 36, Build Tools 36.0.0, and NDK 29.0.14206865. Set `JAVA_HOME` and `ANDROID_HOME`. The Release workflow uses Eclipse Temurin 25 and the same SDK versions as Gradle. [Build configuration](../gradle.properties) · [Dependency and plugin versions](../gradle/libs.versions.toml)
+Use a stable JDK 25, Android SDK Platform 36, Build Tools 36.0.0, and NDK 29.0.14206865. Set `JAVA_HOME` and `ANDROID_HOME`. Install Rust through rustup and run Cargo from the repository root to select the pinned stable toolchain and Android target. The Release workflow uses Eclipse Temurin 25 and the same SDK versions as Gradle. [Build configuration](../gradle.properties) · [Dependency and plugin versions](../gradle/libs.versions.toml) · [Rust toolchain](../rust-toolchain.toml)
 
 | Layer | Production setting |
 | --- | --- |
@@ -10,13 +10,17 @@ Use a stable JDK 25, Android SDK Platform 36, Build Tools 36.0.0, and NDK 29.0.1
 | Android build and dexing | AGP 9.5.3 with its bundled D8/R8 |
 | Java compiler and host tests | JDK 25, including Robolectric 4.18.1 |
 | Java source and generated class files | Java 17, class-file major 61 |
+| Rust compiler and target | Rust 1.100.1, `aarch64-linux-android` |
 | Android app and native target | Compile SDK 36, minimum SDK 34, target SDK 28, ARM64-only native API 34 |
 
-Gradle's pinned distribution checksum is in the wrapper properties. CI also verifies the wrapper JAR. `ndk-build` drives all four native artifacts using the selected NDK Clang toolchain and shared flags. A Gradle task stages the API client PIE under the APK name `libtermux-api-client.so` so the package manager installs it with the native libraries. The client remains an executable with the Android dynamic linker. The other three artifacts are JNI shared libraries. The versioned upstream bootstrap is checksum-verified before embedding.
+Gradle's pinned distribution checksum is in the wrapper properties. CI also verifies the wrapper JAR. Gradle drives `ndk-build` for C and C++ and Cargo for `librustermux.so`. The Rust task uses NDK Clang, the shared linker flags, a locked Cargo resolution, and the AGP generated JNI sources interface. The JVM tests load a separately built host copy of the Rust bridge. A Gradle task stages the API client PIE under the APK name `libtermux-api-client.so` so the package manager installs it with the native libraries. The client remains an executable with the Android dynamic linker. The versioned upstream bootstrap is checksum-verified before embedding. [Rust build task](../gradle/rust.gradle)
 
 From the checkout root, run these commands.
 
 ```bash
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
 ./gradlew --configuration-cache clean :app:stageReleaseApk \
   :app:testReleaseUnitTest :termux-shared:testReleaseUnitTest \
   :terminal-emulator:testReleaseUnitTest :process-core:testReleaseUnitTest \
@@ -34,7 +38,7 @@ When Maven Central rate limits dependency downloads, `-PcentralAlternate=true` s
 
 The Android modules use JDK 25 for compilation and emit Java 17 class files. Java 28 remains a future migration candidate once a released JDK and the Android and host test pipeline pass the full Release checks. [Gradle compatibility](https://docs.gradle.org/current/userguide/compatibility.html) · [AGP 9.5 release notes](https://developer.android.com/build/releases/agp-9-5-0-release-notes)
 
-The app's minimum SDK and native API are 34, its compile SDK is 36, and its target SDK is 28. Gradle treats the minimum SDK, target SDK, native API and ARM64 ABI as production invariants. The APK verifier checks them independently of Gradle property overrides. Toolchain revisions remain explicit configuration. The Release runtime graph is locked in [app/gradle.lockfile](../app/gradle.lockfile). Review updates with `./gradlew :app:dependencies --configuration releaseRuntimeClasspath --write-locks`. The lockfile fixes Release runtime dependency versions. Gradle also enforces checksums for the three packaged libraries, related resolved metadata, and the AGP entry artifact. Other build and test dependencies use the configured repositories. The Gradle distribution and the upstream Bootstrap have separate checksum pins. Bootstrap integrity is checked on every build that consumes the archive. The target preserves the existing userland's ability to execute files from the app's writable private prefix. The upstream `apt-android-7` name identifies the userland archive that the build verifies and embeds.
+The app's minimum SDK and native API are 34, its compile SDK is 36, and its target SDK is 28. Gradle treats the minimum SDK, target SDK, native API and ARM64 ABI as production invariants. The APK verifier checks them independently of Gradle property overrides. Toolchain revisions remain explicit configuration. The Release runtime graph has no external Maven runtime libraries. Check it with `./gradlew :app:dependencies --configuration releaseRuntimeClasspath`. Gradle retains build tool and test dependency verification entries where applicable. Cargo uses the checked-in lockfile for exact crate versions and checksums. The Gradle distribution and the upstream Bootstrap have separate checksum pins. Bootstrap integrity is checked on every build that consumes the archive. The target preserves the existing userland's ability to execute files from the app's writable private prefix. The upstream `apt-android-7` name identifies the userland archive that the build verifies and embeds.
 
 Android 10 introduced the writable-app-directory executable restriction for applications targeting API 29 or later. Rustermux currently distributes through sideloaded APKs because its target is below the Google Play submission requirement. Future Android versions can also tighten sideloading requirements. Raising the target requires a separately validated userland execution architecture. [Android 10 execution change](https://developer.android.com/about/versions/10/behavior-changes-10#execute-permission) · [Google Play target requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
 
@@ -70,7 +74,9 @@ toggle-control = "ctrl+alt+shift+space"
 
 The `terminal`, `fonts`, and `colors` tables control the terminal. The `interface` table controls app colors and window presentation. Input and extra keys have separate tables, with `sessions` and `shortcuts` for session controls. The `preferences` table holds diagnostics and integration switches. The `icons` table maps Android interface actions to code points in the bundled Hack Nerd Font Mono. Android notifications use compiled drawable resources.
 
-On first use the app imports supported values from the existing properties, custom appearance files, and app preferences, then reads the TOML file on subsequent loads. It leaves the originals in place. Runtime consumers read typed values from an immutable snapshot. Missing keys inherit the bundled defaults, and a tested compiled fallback covers bundle-loading failure. Settings writes preserve unknown keys and comments where practical. An invalid file keeps the last valid snapshot when available. Use a readable TrueType or OpenType file inside the Termux home directory for `fonts.custom-path`.
+On first use the app imports supported values from the existing properties, custom appearance files, and app preferences. It leaves the originals in place. The Rust schema uses serde for typed values and toml_edit for TOML documents and source-preserving edits. Missing keys inherit the compiled Rust defaults. The editable asset is verified against those defaults when a new file is created. Settings writes preserve unknown keys and comments outside the edited setting. An invalid file keeps the last valid snapshot when available. Use a readable TrueType or OpenType file inside the Termux home directory for `fonts.custom-path`.
+
+The initial native adapter accepts one bounded, versioned frame per JNI call. It copies standard UTF-8 bytes and returns typed immutable values and operation diagnostics. It retains no JVM references across the call. The configuration core reads at most 128 KiB, opens the configuration below a trusted app-private directory using descriptor-relative no-follow operations, and checks a conditional edit against the persisted value. A POSIX record lock coordinates writers. Replacement syncs the temporary file before a same-directory rename and attempts to sync the directory afterwards. An unrelated external writer can still race publication after the final check. The private checkpoint is only refreshed from a snapshot that still matches the persisted source.
 
 Run `termux-reload-settings` after editing. Most settings apply in place, and a theme change may recreate the Activity while the service keeps its sessions. A terminal palette change affects terminal colors, while an unrelated setting leaves OSC color changes in running sessions alone. An explicit reload also resets temporary presentation overrides. Working directory and transcript size apply to new sessions. Restart the app process after changing `terminal.am-socket`.
 
@@ -96,7 +102,7 @@ Tap a tab to switch and swipe horizontally to reach more sessions. Long-press a 
 
 Layout hierarchies are built in Java. The Android manifests and resource XML carry package components, localized strings, themes, launcher art, notification drawables, and platform shortcuts and declarations. Android manages permission grants and access to protected hardware. The integrated API uses a private receiver and verifies Unix socket peers. [Retained and removed Android commands](android-api.md)
 
-The app and shared library use Android framework activities, dialogs, themes, color handling, and notifications. Night mode uses Android's package-local configuration and the `values-night` theme resources. The only external production runtime library declared directly is `tomlj` in `termux-shared`; its ANTLR parser runtime and Checker Framework annotations appear in the resolved graph. AndroidX Annotation remains compile-only for nullability and resource checks. JUnit, Robolectric, and AndroidX Test remain in the test configurations.
+The app and shared library use Android framework activities, dialogs, themes, color handling, and notifications. Night mode uses Android's package-local configuration and the `values-night` theme resources. AndroidX Annotation remains compile-only for nullability and resource checks. JUnit, Robolectric, and AndroidX Test remain in the test configurations. The production Rust workspace separates configuration policy and persistence in `config-core` from JNI marshalling in `android-bridge`.
 
 ### Launch and subprocess ownership
 
@@ -126,7 +132,7 @@ Low-level launch and filesystem operations preserve exceptions and their causes.
 
 | Replacement candidate | Contract to preserve |
 | --- | --- |
-| TOML parsing, validation, and migration | Decoded snapshots, diagnostics, atomic replacement, and last-known-good recovery. Android supplies paths, assets, and legacy preferences. |
+| TOML configuration | `config-core` owns parsing, validation, edits and persistence. Android supplies paths, bundled templates and legacy data, and publishes immutable JNI snapshots to consumers. |
 | Terminal parser, Unicode, and screen buffers | Byte input, terminal state updates, and bounded storage. Android Canvas rendering, input methods, and accessibility remain in the View. |
 | Launch preparation and PTY process handling | Immutable executable, argv, cwd, and environment. The native layer reports startup errno and child identity. Java retains session order, selection, and lifetime policy. |
 | Local sockets and API CLI | Unix peer credentials, request framing, timeouts, and wire-level output and exit status. Android dispatch, permissions, and notifications remain on the platform side. |

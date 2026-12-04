@@ -34,11 +34,13 @@ MIN_LOAD_ALIGNMENT = 16384
 API_EXECUTABLE = "libtermux-api-client.so"
 EXPECTED_LIBRARIES = {
     "liblocal-socket.so",
+    "librustermux.so",
     "libtermux.so",
     API_EXECUTABLE,
     "libtermux-bootstrap.so",
 }
 JNI_EXPORTS = {
+    "librustermux.so": {"Java_com_termux_shared_termux_settings_config_NativeConfig_invoke"},
     "libtermux.so": {
         "Java_com_termux_process_JNI_" + name for name in (
             "spawn", "spawnWithoutTerminal", "closeMaster", "setPtyWindowSize", "observeExit", "reap", "signal",
@@ -183,7 +185,7 @@ def verify_jni_exports(name, binary, expected):
             if end == -1:
                 raise ValueError(f"{name} has an invalid dynamic symbol name")
             symbol = strings[start:end]
-            if symbol.startswith(b"Java_"):
+            if symbol.startswith((b"Java_", b"JNI_")):
                 exports.add(symbol.decode("ascii"))
 
     if exports != expected:

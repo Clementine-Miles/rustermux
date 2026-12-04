@@ -159,9 +159,11 @@ final class LegacySettings {
 
     private void put(String name, ConfigKeys.Key<?> key, Object value) {
         if (value == null) return;
-        Object decoded = key.decoder.apply(value);
-        if (decoded != null) values.put(key, decoded);
-        else skipped.add(name);
+        try {
+            values.put(key, NativeConfig.validateSetting(key, value));
+        } catch (IOException invalid) {
+            skipped.add(name);
+        }
     }
 
     String warning() {

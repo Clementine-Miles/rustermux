@@ -54,3 +54,5 @@ subprojects { module ->
         }
     }
 }
+
+apply from: "gradle/rust.gradle"

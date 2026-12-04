@@ -28,6 +28,29 @@ public class TermuxConfigTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
     @Test
+    public void nativeCompiledDefaultsMatchEveryAndroidFallback() throws IOException {
+        assertEquals(ConfigKeys.fallbackValues(), NativeConfig.defaults());
+    }
+
+    @Test
+    public void nativeSnapshotsKeepNestedSettingValuesImmutable() throws Exception {
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new);
+        assertTrue(store.diagnostic(), store.reload());
+        assertThrows(UnsupportedOperationException.class, () -> store.snapshot().get(ConfigKeys.ANSI_COLORS).put("1", "#ff0000"));
+        assertThrows(UnsupportedOperationException.class, () -> store.snapshot().get(ConfigKeys.EXTRA_KEYS).get(0).add("ESC"));
+        assertEquals(1.0, store.snapshot().get(ConfigKeys.EXTRA_KEYS_HEIGHT), 0.0);
+    }
+
+    @Test
+    public void aMalformedJavaStringDoesNotReplaceTheAuthoritativeDocument() throws Exception {
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new);
+        assertTrue(store.diagnostic(), store.reload());
+        String original = read(store.file().toPath());
+        assertFalse(store.set(ConfigKeys.WORKING_DIRECTORY, "bad" + (char) 0xd800));
+        assertEquals(original, read(store.file().toPath()));
+    }
+
+    @Test
     public void initializesAndMigratesOnlyWhenTheAuthoritativeFileIsAbsent() throws Exception {
         Path home = temp.newFolder("home").toPath();
         Path properties = home.resolve(".termux/termux.properties");

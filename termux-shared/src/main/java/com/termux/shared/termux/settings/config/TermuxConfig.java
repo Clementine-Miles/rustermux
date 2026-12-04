@@ -6,31 +6,20 @@ import android.os.Looper;
 
 import com.termux.shared.termux.TermuxConstants;
 
-import org.tomlj.TomlPosition;
-import org.tomlj.TomlTable;
-
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -52,10 +41,7 @@ public final class TermuxConfig {
     private final Path file;
     private final Path lastGoodFile;
     private final Supplier<String> bundledSource;
-    private TomlDocument template;
-    private String bundledWarning;
     private final Supplier<LegacySettings> migration;
-    private final Snapshot defaults;
     private final Executor worker;
     private final Executor dispatcher;
     private final List<Runnable> observers = new CopyOnWriteArrayList<>();
@@ -105,40 +91,15 @@ public final class TermuxConfig {
 
     private TermuxConfig(Path home, Supplier<String> bundledSource, Supplier<LegacySettings> migration, Path lastGoodFile,
                          Executor worker, Executor dispatcher) {
-        this.home = home;
-        this.file = home.resolve(".config/rustermux/config.toml");
-        this.lastGoodFile = lastGoodFile;
+        this.home = home.toAbsolutePath();
+        this.file = this.home.resolve(".config/rustermux/config.toml");
+        this.lastGoodFile = lastGoodFile == null ? null : lastGoodFile.toAbsolutePath();
         this.migration = migration;
         this.worker = worker;
         this.dispatcher = dispatcher;
         this.bundledSource = bundledSource;
-        this.defaults = new Snapshot(Collections.emptyMap());
-        latestIo = new Publication(0, new Update(defaults, null, 0, true));
+        latestIo = new Publication(0, new Update(new Snapshot(ConfigKeys.fallbackValues()), null, 0, true));
         published = new AtomicReference<>(latestIo);
-    }
-
-    /** The bundled asset is needed to create a new configuration, not to read an existing one. */
-    private TomlDocument defaultTemplate() {
-        if (template != null) return template;
-        TomlDocument document = null;
-        String bundled = bundledSource.get();
-        if (bundled != null) {
-            try {
-                document = new TomlDocument(bundled);
-                if (!document.parsed.contains(ConfigKeys.VERSION.path)) throw new IOException("Missing bundled version.");
-                Snapshot bundledValues = decode(document, defaults, true).snapshot;
-                for (ConfigKeys.Key<?> key : ConfigKeys.SCHEMA.values()) {
-                    if (!Objects.equals(bundledValues.get(key), defaults.get(key))) {
-                        throw new IOException("Bundled default disagrees with the schema: " + key.path);
-                    }
-                }
-            } catch (IOException | RuntimeException e) {
-                document = null;
-            }
-        }
-        bundledWarning = document == null ? "Bundled configuration unavailable; using compiled schema defaults." : null;
-        template = document == null ? minimalTemplate() : document;
-        return template;
     }
 
     public File file() {
@@ -172,29 +133,27 @@ public final class TermuxConfig {
 
     private synchronized Publication load(boolean deliberate, boolean deferCheckpoint) {
         try {
-            String source;
+            NativeConfig.Stored stored;
             String migrationWarning = null;
             try {
-                if (Files.exists(file.getParent(), LinkOption.NOFOLLOW_LINKS)) requireConfigDirectory();
-                source = readFile(file);
+                stored = NativeConfig.load(home);
             } catch (NoSuchFileException absent) {
                 Initialization initialized = initialize();
-                source = initialized.contents;
-                migrationWarning = initialized.warning;
+                stored = initialized.stored();
+                migrationWarning = initialized.migrationWarning();
             }
-            Validated result = decode(new TomlDocument(source), defaults, false);
-            String warning = joinWarnings(bundledWarning, joinWarnings(migrationWarning, result.warning));
-            Publication publication = finish(result.snapshot, warning, true, deliberate);
+            String warning = joinWarnings(stored.warning(), migrationWarning);
+            Publication publication = finish(new Snapshot(stored.values()), warning, true, deliberate);
             hasLoadedSavedConfig = true;
             if (deferCheckpoint && lastGoodFile != null) {
-                String saved = source;
+                String source = stored.source();
                 worker.execute(() -> {
                     synchronized (this) {
-                        if (latestIo == publication) checkpoint(saved);
+                        if (latestIo == publication) checkpoint(source);
                     }
                 });
             } else {
-                checkpoint(source);
+                checkpoint(stored.source());
             }
             return publication;
         } catch (IOException | RuntimeException e) {
@@ -272,28 +231,23 @@ public final class TermuxConfig {
 
     private synchronized <T> Publication write(ConfigKeys.Key<T> key, T expected, T value) {
         Snapshot previous = latestIo.update.snapshot();
-        T validValue = key.decoder.apply(value);
-        if (key == ConfigKeys.VERSION || validValue == null) {
+        if (key == ConfigKeys.VERSION || value == null) {
             return finish(previous, "Invalid value for " + key.path + ".", false, false);
         }
         try {
-            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) initialize();
-            requireConfigDirectory();
-            try (FileChannel channel = lockChannel(); FileLock ignored = channel.lock()) {
-                String source = readFile(file);
-                TomlDocument existing = new TomlDocument(source);
-                Snapshot onDisk = decode(existing, defaults, false).snapshot;
-                if (expected != null && !Objects.equals(expected, onDisk.get(key))) {
-                    throw new IOException(key.path + " changed since this edit began. Reload and try again.");
-                }
-                TomlDocument updated = existing.set(key, validValue);
-                Validated result = decode(updated, defaults, false);
-                if (!source.equals(updated.text)) install(file, updated.text, true, source);
-                else requireUnchanged(file, source);
-                hasLoadedSavedConfig = true;
-                checkpoint(updated.text);
-                return finish(result.snapshot, joinWarnings(bundledWarning, result.warning), true, false);
+            NativeConfig.Stored stored;
+            String initializationWarning = null;
+            try {
+                stored = NativeConfig.set(home, key, expected, value);
+            } catch (NoSuchFileException absent) {
+                NativeConfig.validateSetting(key, value);
+                Initialization initialized = initialize();
+                initializationWarning = joinWarnings(initialized.stored().warning(), initialized.migrationWarning());
+                stored = NativeConfig.set(home, key, expected, value);
             }
+            hasLoadedSavedConfig = true;
+            checkpoint(stored.source());
+            return finish(new Snapshot(stored.values()), joinWarnings(initializationWarning, stored.warning()), true, false);
         } catch (IOException | RuntimeException e) {
             return finish(previous, "Could not save " + key.path + " in " + file + ". " + e.getMessage(), false, false);
         }
@@ -316,15 +270,9 @@ public final class TermuxConfig {
     private void checkpoint(String source) {
         if (lastGoodFile != null) {
             try {
-                String previous;
-                try {
-                    previous = readFile(lastGoodFile);
-                } catch (IOException e) {
-                    previous = null;
-                }
-                if (!source.equals(previous)) install(lastGoodFile, source, true, null);
+                NativeConfig.checkpoint(home, lastGoodFile, source);
             } catch (IOException | RuntimeException ignored) {
-                // This private recovery copy is best-effort. The authoritative file is unaffected.
+                // The authoritative file remains usable if the private recovery copy cannot be updated.
             }
         }
     }
@@ -332,104 +280,21 @@ public final class TermuxConfig {
     private Snapshot lastGoodSnapshot() {
         if (!hasLoadedSavedConfig && lastGoodFile != null) {
             try {
-                Snapshot recovered = decode(new TomlDocument(readFile(lastGoodFile)), defaults, false).snapshot;
+                Snapshot recovered = new Snapshot(NativeConfig.recover(home, lastGoodFile).values());
                 hasLoadedSavedConfig = true;
                 return recovered;
             } catch (IOException | RuntimeException ignored) {
-                // Safe bundled values are available even if the previous configuration is unavailable.
+                // The application can start with compiled defaults when recovery is unavailable.
             }
         }
         return latestIo.update.snapshot();
     }
 
     private Initialization initialize() throws IOException {
-        Files.createDirectories(home);
-        createConfigDirectory(home.resolve(".config"));
-        createConfigDirectory(file.getParent());
-        requireConfigDirectory();
-        try (FileChannel channel = lockChannel(); FileLock ignored = channel.lock()) {
-            try {
-                return new Initialization(readFile(file), null);
-            } catch (NoSuchFileException absent) {
-                // The lock coordinates app writers. An independent editor need not take it.
-            }
-            boolean migrated = hasLoadedSavedConfig || (lastGoodFile != null && Files.exists(lastGoodFile));
-            LegacySettings legacy = migrated ? new LegacySettings() : migration.get();
-            TomlDocument document = defaultTemplate();
-            for (Map.Entry<ConfigKeys.Key<?>, Object> entry : legacy.values.entrySet()) {
-                document = document.set(entry.getKey(), entry.getValue());
-            }
-            try {
-                install(file, document.text, false, null);
-            } catch (FileAlreadyExistsException raced) {
-                return new Initialization(readFile(file), null);
-            }
-            return new Initialization(document.text, legacy.warning());
-        }
-    }
-
-    private static TomlDocument minimalTemplate() {
-        try {
-            return new TomlDocument("version = " + ConfigKeys.VERSION.fallback + "\n");
-        } catch (IOException impossible) {
-            throw new IllegalStateException("Compiled configuration version is invalid", impossible);
-        }
-    }
-
-    private FileChannel lockChannel() throws IOException {
-        return FileChannel.open(file.getParent().resolve(".config.lock"),
-            StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-    }
-
-    private void requireConfigDirectory() throws IOException {
-        if (!Files.isDirectory(home.resolve(".config"), LinkOption.NOFOLLOW_LINKS) ||
-            !Files.isDirectory(file.getParent(), LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Use regular directories for ~/.config/rustermux.");
-        }
-    }
-
-    private static void createConfigDirectory(Path path) throws IOException {
-        try {
-            Files.createDirectory(path);
-        } catch (FileAlreadyExistsException e) {
-            if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Use a regular configuration directory at " + path + ".", e);
-            }
-        }
-    }
-
-    private static void requireUnchanged(Path path, String expected) throws IOException {
-        if (!expected.equals(readFile(path))) {
-            throw new IOException("The file changed while saving. Reload it and try again.");
-        }
-    }
-
-    private static void install(Path target, String contents, boolean replace, String expected) throws IOException {
-        byte[] bytes = contents.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_BYTES) throw new IOException("Configuration exceeds " + MAX_BYTES + " bytes.");
-        Path temporary = Files.createTempFile(target.getParent(), ".config-", ".tmp");
-        try {
-            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
-                ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                while (buffer.hasRemaining()) channel.write(buffer);
-                channel.force(true);
-            }
-            if (replace) {
-                if (expected != null) requireUnchanged(target, expected);
-                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } else {
-                // Android's app sandbox prohibits hard links. This same-directory move
-                // checks the target and refuses an existing file in the filesystem provider.
-                Files.move(temporary, target);
-            }
-            try (FileChannel parent = FileChannel.open(target.getParent(), StandardOpenOption.READ)) {
-                parent.force(true);
-            } catch (IOException ignored) {
-                // The replacement itself is atomic; some filesystems do not support directory fsync.
-            }
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        boolean migrated = hasLoadedSavedConfig || (lastGoodFile != null && Files.exists(lastGoodFile));
+        LegacySettings legacy = migrated ? new LegacySettings() : migration.get();
+        NativeConfig.Stored stored = NativeConfig.initialize(home, bundledSource.get(), legacy.values);
+        return new Initialization(stored, stored.created() ? legacy.warning() : null);
     }
 
     static String readFile(Path path) throws IOException {
@@ -457,47 +322,6 @@ public final class TermuxConfig {
         }
     }
 
-    private Validated decode(TomlDocument document, Snapshot base, boolean bundled) throws IOException {
-        requireVersion(document);
-        Map<ConfigKeys.Key<?>, Object> values = new LinkedHashMap<>(base.values);
-        List<String> unknown = new ArrayList<>();
-        for (String path : document.parsed.dottedKeySet(true)) {
-            if (path.startsWith(ConfigKeys.ANSI_COLORS.path + ".")) continue;
-            Object raw = document.parsed.get(path);
-            ConfigKeys.Key<?> key = ConfigKeys.SCHEMA.get(path);
-            if (key != null) {
-                Object decoded = key.decoder.apply(raw);
-                if (decoded == null) throw invalid(document, path);
-                values.put(key, decoded);
-            } else if (!(raw instanceof TomlTable && isKnownSection(path))) {
-                if (isKnownSection(path)) throw invalid(document, path);
-                unknown.add(path);
-            }
-        }
-        Snapshot snapshot = new Snapshot(values);
-        SessionShortcut.validateBindings(snapshot);
-        if (!bundled) validateFont(snapshot);
-        String warning = document.parsed.contains(ConfigKeys.VERSION.path) ? null : "Missing version; using version 1.";
-        if (!unknown.isEmpty()) {
-            Collections.sort(unknown);
-            warning = joinWarnings(warning, "Unknown settings ignored: "
-                + String.join(", ", unknown.subList(0, Math.min(8, unknown.size()))) + (unknown.size() > 8 ? ", …" : "."));
-        }
-        return new Validated(snapshot, warning);
-    }
-
-    private static boolean isKnownSection(String path) {
-        for (String key : ConfigKeys.SCHEMA.keySet()) {
-            if (key.startsWith(path + ".")) return true;
-        }
-        return false;
-    }
-
-    private void validateFont(Snapshot snapshot) throws IOException {
-        if (!"custom".equals(snapshot.get(ConfigKeys.FONT))) return;
-        checkFont(home, resolveHomePath(snapshot.get(ConfigKeys.FONT_PATH)));
-    }
-
     static Path checkFont(Path home, Path font) throws IOException {
         try {
             Path actual = font.toRealPath();
@@ -515,19 +339,6 @@ public final class TermuxConfig {
         }
     }
 
-    private static void requireVersion(TomlDocument document) throws IOException {
-        if (!document.parsed.contains(ConfigKeys.VERSION.path)) return;
-        Object version = document.parsed.get(ConfigKeys.VERSION.path);
-        if (ConfigKeys.VERSION.decoder.apply(version) == null) {
-            throw new IOException("Unsupported config version at " + document.parsed.inputPositionOf("version") + ". Expected version = 1.");
-        }
-    }
-
-    private static IOException invalid(TomlDocument document, String path) {
-        TomlPosition position = document.parsed.inputPositionOf(path);
-        return new IOException("Invalid value for " + path + " at " + position + ". Compare the bundled defaults.");
-    }
-
     private static String joinWarnings(String first, String second) {
         if (first == null) return second;
         if (second == null) return first;
@@ -538,7 +349,7 @@ public final class TermuxConfig {
         private final Map<ConfigKeys.Key<?>, Object> values;
 
         private Snapshot(Map<ConfigKeys.Key<?>, Object> values) {
-            this.values = Collections.unmodifiableMap(values);
+            this.values = Map.copyOf(values);
         }
 
         @SuppressWarnings("unchecked")
@@ -552,6 +363,5 @@ public final class TermuxConfig {
     public record Update(Snapshot snapshot, String diagnostic, long reloadGeneration, boolean succeeded) {}
 
     private record Publication(long sequence, Update update) {}
-    private record Initialization(String contents, String warning) {}
-    private record Validated(Snapshot snapshot, String warning) {}
+    private record Initialization(NativeConfig.Stored stored, String migrationWarning) {}
 }

@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/android-bridge", "crates/config-core"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.1"
+
+[profile.release]
+strip = "debuginfo"

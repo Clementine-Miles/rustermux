@@ -21,7 +21,6 @@ dependencies {
     compileOnly libs.androidx.annotation
     api project(":process-core")
 
-    implementation libs.tomlj
     testImplementation libs.junit4
     androidTestImplementation libs.androidx.test.junit
     androidTestImplementation libs.androidx.test.runner
