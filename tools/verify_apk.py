@@ -72,16 +72,13 @@ EXPORTED_COMPONENTS = {
     "com.termux.app.api.file.FileViewReceiverActivity",
     "com.termux.filepicker.TermuxDocumentsProvider",
 }
-RETIRED_PERMISSIONS = {
+EXPECTED_PERMISSIONS = {
     "android.permission." + permission for permission in (
-        "ACCESS_BACKGROUND_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "ACCESS_NETWORK_STATE",
-        "ACCESS_WIFI_STATE", "BODY_SENSORS", "CALL_PHONE", "CAMERA", "CHANGE_WIFI_STATE",
-        "DUMP", "NFC", "PACKAGE_USAGE_STATS", "READ_CALL_LOG", "READ_CONTACTS",
-        "READ_LOGS", "READ_PHONE_STATE", "READ_SMS", "RECEIVE_BOOT_COMPLETED",
-        "RECORD_AUDIO", "SEND_SMS", "SET_WALLPAPER", "TRANSMIT_IR", "USE_BIOMETRIC",
-        "USE_FINGERPRINT", "WRITE_SETTINGS",
+        "INTERNET", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE",
+        "WAKE_LOCK", "FOREGROUND_SERVICE", "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "VIBRATE",
     )
-} | {"com.android.alarm.permission.SET_ALARM"}
+}
 RETIRED_DRAWABLES = {
     "current_session", "current_session_black", "session_background_selected",
     "session_background_black_selected", "session_ripple", "session_ripple_black",
@@ -208,10 +205,14 @@ def verify_manifest(apk_path, build_tools):
         raise ValueError(f"APK must declare only the {ABI} ABI")
     if "application-debuggable" in badging:
         raise ValueError("APK is debuggable")
-    for line in badging:
-        permission = re.match(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", line)
-        if permission and permission.group(1) in RETIRED_PERMISSIONS:
-            raise ValueError(f"APK retains permission {permission.group(1)}")
+    permissions = {
+        match.group(1) for line in badging
+        if (match := re.match(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", line))
+    }
+    unexpected = sorted(permissions - EXPECTED_PERMISSIONS)
+    missing = sorted(EXPECTED_PERMISSIONS - permissions)
+    if unexpected or missing:
+        raise ValueError(f"APK permissions changed (unexpected: {unexpected}, missing: {missing})")
     print(f"Verified {PACKAGE}, minimum SDK {MIN_SDK}, target SDK {TARGET_SDK}, and a non-debuggable manifest")
 
 
@@ -245,6 +246,8 @@ def verify_surface(apk, apk_path, build_tools):
     api_components = {name for name in components if name.startswith("com.termux.api.")}
     if api_components != PRIVATE_API_COMPONENTS or any(components[name].get("exported") != "false" for name in api_components):
         raise ValueError("Unexpected or exported Android API component")
+    if components.get("com.termux.app.TermuxService", {}).get("exported") != "false":
+        raise ValueError("The terminal service must be present and explicitly private")
     sharing = components["com.termux.api.apis.ShareAPI$ContentProvider"]
     if sharing.get("authorities") != "com.termux.api.sharedfiles" or sharing.get("grantUriPermissions") != "true":
         raise ValueError("Android API sharing must use per-URI grants")
