@@ -20,7 +20,7 @@ android {
 
 dependencies {
     compileOnly libs.androidx.annotation
-    implementation project(":terminal-view")
+    implementation project(":terminal-emulator")
 
     implementation libs.tomlj
     testImplementation libs.junit4

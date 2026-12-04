@@ -1,4 +1,4 @@
-package com.termux.shared.termux.terminal;
+package com.termux.app.terminal;
 
 import android.view.KeyEvent;
 import android.view.MotionEvent;

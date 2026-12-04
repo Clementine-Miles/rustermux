@@ -29,7 +29,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import android.widget.Button;
-import com.termux.shared.termux.terminal.io.TerminalExtraKeys;
 
 /** A grid for terminal keys and locked modifiers absent from most software keyboards. */
 public final class ExtraKeysView extends GridLayout {

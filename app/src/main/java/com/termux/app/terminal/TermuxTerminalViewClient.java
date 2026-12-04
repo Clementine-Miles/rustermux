@@ -16,7 +16,6 @@ import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.shell.ShellUtils;
-import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.logger.Logger;
@@ -204,9 +203,15 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         if (fontWritePending || fontPreview == 0) return;
         int value = fontPreview;
         fontWritePending = true;
-        TermuxConfig.get(mActivity).setAsync(ConfigKeys.FONT_SIZE, fontEditBase, value, update -> {
+        TermuxConfig config = TermuxConfig.get(mActivity);
+        config.setAsync(ConfigKeys.FONT_SIZE, fontEditBase, value, update -> {
             fontWritePending = false;
             if (mActivity.isDestroyed()) return;
+            if (!config.isCurrent(update)) {
+                fontPreview = 0;
+                mActivity.getTerminalView().setTextSize(fontSize());
+                return;
+            }
             if (!update.succeeded() || fontPreview == value) fontPreview = 0;
             if (!update.succeeded()) {
                 mActivity.getTerminalView().setTextSize(fontSize());
@@ -223,7 +228,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         boolean previous = config.snapshot().get(ConfigKeys.SOFT_KEYBOARD);
         if (previous == enabled) return;
         config.setAsync(ConfigKeys.SOFT_KEYBOARD, previous, enabled, update -> {
-            if (!update.succeeded() && !mActivity.isDestroyed()) {
+            if (!update.succeeded() && !mActivity.isDestroyed() && config.isCurrent(update)) {
                 setSoftKeyboardState(false, true);
                 mActivity.reportConfigError(update.diagnostic());
             }
