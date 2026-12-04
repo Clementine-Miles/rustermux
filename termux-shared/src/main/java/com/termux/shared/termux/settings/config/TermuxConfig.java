@@ -41,6 +41,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.logging.Logger;
 
 /** One authoritative user configuration, with immutable snapshots for its consumers. */
 public final class TermuxConfig {
@@ -192,12 +193,27 @@ public final class TermuxConfig {
             Publication result = operation.get();
             dispatcher.execute(() -> {
                 Update update = publish(result);
-                completion.accept(update);
-                if (update.succeeded() && published.get() == result) {
-                    for (Runnable observer : observers) observer.run();
+                try {
+                    completion.accept(update);
+                } finally {
+                    if (update.succeeded() && isCurrent(update)) {
+                        for (Runnable observer : observers) {
+                            try {
+                                observer.run();
+                            } catch (RuntimeException failure) {
+                                Logger.getLogger(TermuxConfig.class.getName()).warning("Configuration observer failed: " +
+                                    failure.getClass().getSimpleName());
+                            }
+                        }
+                    }
                 }
             });
         });
+    }
+
+    /** Operation completion describes that I/O. A newer publication can already be visible. */
+    public boolean isCurrent(Update operation) {
+        return state() == operation;
     }
 
     private Update publish(Publication result) {
@@ -250,8 +266,8 @@ public final class TermuxConfig {
         }
     }
 
-    public File customFont(String path) {
-        return resolveHomePath(path).toFile();
+    public File customFont(String path) throws IOException {
+        return checkFont(home, resolveHomePath(path)).toFile();
     }
 
     public String workingDirectory(String path) {
@@ -450,7 +466,7 @@ public final class TermuxConfig {
         checkFont(home, resolveHomePath(snapshot.get(ConfigKeys.FONT_PATH)));
     }
 
-    static void checkFont(Path home, Path font) throws IOException {
+    static Path checkFont(Path home, Path font) throws IOException {
         try {
             Path actual = font.toRealPath();
             if (!actual.startsWith(home.toRealPath()) || !Files.isRegularFile(actual) ||
@@ -461,6 +477,7 @@ public final class TermuxConfig {
                     throw new IOException();
                 }
             }
+            return actual;
         } catch (IOException e) {
             throw new IOException("fonts.custom-path must point to a readable TrueType or OpenType font under the Termux home directory.", e);
         }

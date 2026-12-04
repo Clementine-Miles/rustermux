@@ -82,6 +82,7 @@ public final class TerminalAppearance {
                 dialog.dismiss();
                 config.setAsync(setting.key, selected, setting.options[which].value, update -> {
                     if (context instanceof Activity && ((Activity) context).isDestroyed()) return;
+                    if (!config.isCurrent(update)) return;
                     if (update.succeeded()) onSelection.run();
                     else Toast.makeText(context, update.diagnostic(), Toast.LENGTH_LONG).show();
                 });
@@ -111,7 +112,7 @@ public final class TerminalAppearance {
             }
             String asset = "jetbrains-mono".equals(selection) ? "JetBrains-Mono.ttf" : "HackNerdFontMono-Regular.ttf";
             return Typeface.createFromAsset(context.getAssets(), FONT_DIRECTORY + asset);
-        } catch (RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Could not load the terminal font", e);
             return Typeface.MONOSPACE;
         }

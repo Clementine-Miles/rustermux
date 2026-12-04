@@ -102,8 +102,8 @@ public final class SettingsActivity extends Activity {
         config.setAsync(key, config.snapshot().get(key), value, update -> {
             if (isDestroyed()) return;
             if (update.succeeded()) onSettingsChanged();
-            else showConfigStatus(R.string.settings_config_write_failed, update.diagnostic());
-            completion.accept(update.succeeded());
+            else if (config.isCurrent(update)) showConfigStatus(R.string.settings_config_write_failed, update.diagnostic());
+            completion.accept(update.succeeded() && config.isCurrent(update));
         });
     }
 
@@ -189,7 +189,7 @@ public final class SettingsActivity extends Activity {
                 dialog.dismiss();
                 int level = Integer.parseInt(levels[which].toString());
                 updateSetting(ConfigKeys.LOG_LEVEL, level, success -> {
-                    if (success) Logger.setLogLevel(this, level);
+                    if (success) Logger.setLogLevel(this, config.snapshot().get(ConfigKeys.LOG_LEVEL));
                 });
             })
             .setNegativeButton(android.R.string.cancel, null)

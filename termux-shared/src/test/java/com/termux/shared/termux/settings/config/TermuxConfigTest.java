@@ -186,8 +186,20 @@ public class TermuxConfigTest {
         main.remove().run();
 
         assertEquals(20, (int) outcomes.get(0).snapshot().get(ConfigKeys.FONT_SIZE));
+        assertFalse(store.isCurrent(outcomes.get(0)));
         assertEquals(24, (int) store.snapshot().get(ConfigKeys.FONT_SIZE));
         assertTrue(changes.isEmpty());
+    }
+
+    @Test
+    public void oneBrokenObserverDoesNotPreventNotificationOfTheNext() throws IOException {
+        TermuxConfig store = new TermuxConfig(temp.newFolder("home").toPath(), DEFAULTS, LegacySettings::new);
+        assertTrue(store.reload());
+        List<TermuxConfig.Update> states = new ArrayList<>();
+        store.addObserver(() -> { throw new IllegalStateException("observer"); });
+        store.addObserver(() -> states.add(store.state()));
+        store.reloadAsync(update -> assertTrue(store.isCurrent(update)));
+        assertEquals(List.of(store.state()), states);
     }
 
     @Test

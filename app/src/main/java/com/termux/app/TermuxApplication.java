@@ -113,7 +113,7 @@ public class TermuxApplication extends Application {
         config.reloadAsync(update -> {
             reloadRunning = false;
             String diagnostic = update.diagnostic();
-            if (diagnostic != null) Logger.logErrorAndShowToast(context, LOG_TAG, diagnostic);
+            if (diagnostic != null && config.isCurrent(update)) Logger.logErrorAndShowToast(context, LOG_TAG, diagnostic);
             if (reloadAgain) {
                 reloadAgain = false;
                 reloadConfiguration(context, config);

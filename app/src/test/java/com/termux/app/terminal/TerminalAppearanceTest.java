@@ -76,7 +76,8 @@ public class TerminalAppearanceTest {
         assertEquals("appearance/fonts/HackNerdFontMono-Regular.ttf", fontSource(appearance.loadFont(config.snapshot())));
         assertTrue(appearance.select(FONT, "jetbrains-mono"));
         assertEquals("appearance/fonts/JetBrains-Mono.ttf", fontSource(appearance.loadFont(config.snapshot())));
-        Path customFont = config.customFont("~/local.ttf").toPath();
+        Path customFont = Path.of(config.workingDirectory("~/local.ttf"));
+        Files.createDirectories(customFont.getParent());
         Files.deleteIfExists(customFont);
         try (InputStream font = context.getAssets().open("appearance/fonts/JetBrains-Mono.ttf")) {
             Files.copy(font, customFont);
