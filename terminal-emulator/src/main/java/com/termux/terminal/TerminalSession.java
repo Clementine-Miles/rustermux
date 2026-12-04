@@ -76,6 +76,7 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Owns the master descriptor until both native I/O workers stop. */
     private ParcelFileDescriptor mPty;
+    private int mPtyWorkers;
 
     final Handler mMainThreadHandler = new MainThreadHandler();
 
@@ -112,8 +113,9 @@ public final class TerminalSession extends TerminalOutput {
     /** Inform the attached PTY of the new size and reflow the emulator. */
     public synchronized void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
         if (mEmulator == null) return;
-        if (mShellPid > 0) JNI.setPtyWindowSize(mPty.getFd(), rows, columns, cellWidthPixels, cellHeightPixels);
         mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
+        if (mPty != null && !mStopPty && mShellPid > 0)
+            JNI.setPtyWindowSize(mPty.getFd(), rows, columns, cellWidthPixels, cellHeightPixels);
     }
 
     /** The terminal title as set through escape sequences or null if none set. */
@@ -133,16 +135,18 @@ public final class TerminalSession extends TerminalOutput {
             mTranscriptRows, mClient);
         mStartupPending = true;
 
-        new Thread(() -> {
+        Thread startup = new Thread(() -> {
             if (startupCanceled(completion)) return;
             PtyLaunch launch;
             try {
                 launch = preparation.prepare();
-            } catch (IOException | SecurityException failure) {
+            } catch (IOException | RuntimeException failure) {
                 reportStartupFailure(completion, failure);
                 return;
             }
             if (startupCanceled(completion)) return;
+            CountDownLatch readerFinished = new CountDownLatch(1);
+            CountDownLatch ioFinished = new CountDownLatch(2);
             int[] result = new int[3];
             int master;
             try {
@@ -152,13 +156,21 @@ public final class TerminalSession extends TerminalOutput {
             } catch (IllegalArgumentException e) {
                 reportStartupFailure(completion, new TerminalLaunchException("encode process arguments", OsConstants.EINVAL, e));
                 return;
+            } catch (RuntimeException | LinkageError failure) {
+                reportStartupFailure(completion, new IOException("Could not invoke PTY startup", failure));
+                return;
             }
             if (master < 0) {
                 reportStartupFailure(completion, new TerminalLaunchException(result[1], result[2]));
                 return;
             }
-            mMainThreadHandler.post(() -> adoptProcess(master, result[0], completion));
-        }, "Terminal startup").start();
+            adoptAndWait(master, result[0], readerFinished, ioFinished, completion);
+        }, "Terminal startup");
+        try {
+            startup.start();
+        } catch (RuntimeException failure) {
+            reportStartupFailure(completion, failure);
+        }
     }
 
     private synchronized boolean startupCanceled(Consumer<Exception> completion) {
@@ -168,50 +180,100 @@ public final class TerminalSession extends TerminalOutput {
     }
 
     private void reportStartupFailure(Consumer<Exception> completion, Exception failure) {
-        mMainThreadHandler.post(() -> {
-            synchronized (this) {
-                mStartupPending = false;
-            }
-            completion.accept(failure);
-        });
+        synchronized (this) {
+            mStartupPending = false;
+        }
+        mMainThreadHandler.post(() -> completion.accept(failure));
     }
 
     private static TerminalLaunchException canceledStartup() {
         return new TerminalLaunchException("start PTY", OsConstants.ECANCELED);
     }
 
-    private void adoptProcess(int master, int shellPid, Consumer<Exception> completion) {
-        FileDescriptor pty;
-        boolean canceled;
-        synchronized (this) {
-            mStartupPending = false;
-            mPty = ParcelFileDescriptor.adoptFd(master);
-            mShellPid = shellPid;
-            canceled = mTerminationRequested;
-            if (canceled) signalChild();
-            JNI.setPtyWindowSize(master, mEmulator.mRows, mEmulator.mColumns,
-                mEmulator.getCellWidthPixels(), mEmulator.getCellHeightPixels());
-            pty = mPty.getFileDescriptor();
-        }
-        CountDownLatch readerFinished = new CountDownLatch(1);
-        CountDownLatch ioFinished = new CountDownLatch(2);
-        new Thread(() -> {
-            try {
-                readPty(pty);
-            } finally {
+    /** The startup thread continues as the sole waiter, including after partial initialization. */
+    private void adoptAndWait(int master, int shellPid, CountDownLatch readerFinished,
+                              CountDownLatch ioFinished, Consumer<Exception> completion) {
+        boolean adopted = false;
+        boolean readerStarted = false;
+        boolean writerStarted = false;
+        boolean published = false;
+        try {
+            FileDescriptor pty;
+            synchronized (this) {
+                mShellPid = shellPid;
+                mPty = ParcelFileDescriptor.adoptFd(master);
+                adopted = true;
+                if (mTerminationRequested) {
+                    reportStartupFailure(completion, canceledStartup());
+                    return;
+                }
+                JNI.setPtyWindowSize(master, mEmulator.mRows, mEmulator.mColumns,
+                    mEmulator.getCellWidthPixels(), mEmulator.getCellHeightPixels());
+                pty = mPty.getFileDescriptor();
+                mPtyWorkers = 2;
+            }
+            new Thread(() -> {
+                try {
+                    readPty(pty);
+                } finally {
+                    ptyWorkerFinished();
+                    readerFinished.countDown();
+                    ioFinished.countDown();
+                }
+            }, "Terminal reader " + shellPid).start();
+            readerStarted = true;
+            new Thread(() -> {
+                try {
+                    writePty(pty);
+                } finally {
+                    ptyWorkerFinished();
+                    ioFinished.countDown();
+                }
+            }, "Terminal writer " + shellPid).start();
+            writerStarted = true;
+            synchronized (this) {
+                mStartupPending = false;
+                if (!mTerminationRequested) published = mMainThreadHandler.post(() -> {
+                    boolean canceled;
+                    synchronized (this) {
+                        canceled = mTerminationRequested;
+                    }
+                    completion.accept(canceled ? canceledStartup() : null);
+                });
+                else reportStartupFailure(completion, canceledStartup());
+            }
+        } catch (RuntimeException failure) {
+            reportStartupFailure(completion, failure);
+        } finally {
+            if (!adopted) JNI.closeMaster(master);
+            if (!readerStarted) {
+                ptyWorkerFinished();
                 readerFinished.countDown();
                 ioFinished.countDown();
             }
-        }, "Terminal reader " + shellPid).start();
-        new Thread(() -> {
-            try {
-                writePty(pty);
-            } finally {
+            if (!writerStarted) {
+                ptyWorkerFinished();
                 ioFinished.countDown();
             }
-        }, "Terminal writer " + shellPid).start();
-        new Thread(() -> waitForExit(shellPid, readerFinished, ioFinished), "Terminal waiter " + shellPid).start();
-        completion.accept(canceled ? canceledStartup() : null);
+            if (!published) {
+                synchronized (this) {
+                    signalChild();
+                    stopPty();
+                }
+            }
+            waitForExit(shellPid, readerFinished, ioFinished, published);
+        }
+    }
+
+    private synchronized void ptyWorkerFinished() {
+        if (mPtyWorkers > 0 && --mPtyWorkers == 0 && mStopPty) cleanupResources();
+    }
+
+    private synchronized void stopPty() {
+        mStopPty = true;
+        mTerminalToProcessIOQueue.close();
+        mProcessToTerminalIOQueue.close();
+        if (mPtyWorkers == 0) cleanupResources();
     }
 
     static byte[] encodeProcessString(String text) {
@@ -258,13 +320,15 @@ public final class TerminalSession extends TerminalOutput {
     private void writePty(FileDescriptor pty) {
         byte[] buffer = new byte[IO_BUFFER_BYTES];
         StructPollfd[] descriptors = pollDescriptor(pty, OsConstants.POLLOUT);
-        while (mShellPid > 0) {
+        while (mShellPid > 0 && !mStopPty) {
             int count = mTerminalToProcessIOQueue.read(buffer, true);
             if (count < 0) return;
-            for (int offset = 0; offset < count && mShellPid > 0;) {
+            for (int offset = 0; offset < count && mShellPid > 0 && !mStopPty;) {
                 try {
                     if (Os.poll(descriptors, PTY_POLL_MILLIS) != 0) {
-                        offset += Os.write(pty, buffer, offset, count - offset);
+                        int written = Os.write(pty, buffer, offset, count - offset);
+                        if (written == 0) return;
+                        offset += written;
                     }
                 } catch (ErrnoException e) {
                     if (e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN) continue;
@@ -278,7 +342,7 @@ public final class TerminalSession extends TerminalOutput {
         }
     }
 
-    private void waitForExit(int pid, CountDownLatch readerFinished, CountDownLatch ioFinished) {
+    private void waitForExit(int pid, CountDownLatch readerFinished, CountDownLatch ioFinished, boolean published) {
         int waitError = JNI.observeExit(pid);
         int exitCode;
         synchronized (this) {
@@ -296,8 +360,7 @@ public final class TerminalSession extends TerminalOutput {
         } catch (InterruptedException e) {
             interrupted = true;
         }
-        mStopPty = true;
-        mProcessToTerminalIOQueue.close();
+        stopPty();
         // Each worker uses nonblocking I/O and bounded poll. Keep the descriptor valid until both
         // are finished, so a reused descriptor cannot receive a late resize, read or write.
         while (true) {
@@ -309,7 +372,8 @@ public final class TerminalSession extends TerminalOutput {
             }
         }
         cleanupResources();
-        mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, exitCode));
+        if (published)
+            mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, exitCode));
         if (interrupted) Thread.currentThread().interrupt();
     }
 
@@ -317,7 +381,7 @@ public final class TerminalSession extends TerminalOutput {
     @Override
     public void write(byte[] data, int offset, int count) {
         if (mShellPid > 0 && !mTerminalToProcessIOQueue.tryWrite(data, offset, count) && mShellPid > 0) {
-            Logger.logWarn(mClient, LOG_TAG, "Terminal input queue full. Wait for the process to read or paste a smaller selection.");
+            mClient.onInputRejected(this);
         }
     }
 
@@ -375,24 +439,43 @@ public final class TerminalSession extends TerminalOutput {
         }
     }
 
-    /** Cancel a pending launch or terminate an owned child. */
-    public synchronized boolean finishIfRunning() {
-        if (mTerminationRequested) return false;
+    public enum Termination { ACCEPTED, ALREADY_EXITED, PERMISSION_DENIED, UNAVAILABLE, CLEANUP_PENDING }
+
+    /** Cancel startup or signal only the owned, unreaped immediate child. */
+    public synchronized Termination terminate(boolean releasePty) {
+        if (mTerminationRequested) {
+            if (releasePty) stopPty();
+            return Termination.CLEANUP_PENDING;
+        }
         if (mStartupPending) {
             mTerminationRequested = true;
-            return true;
+            return Termination.ACCEPTED;
         }
-        return mShellPid > 0 && signalChild();
+        if (mShellPid == -1) return Termination.ALREADY_EXITED;
+        if (mShellPid == 0) return Termination.UNAVAILABLE;
+        Termination result = signalChild();
+        if (releasePty) {
+            // The last I/O worker closes the master, causing the terminal's normal hangup.
+            // A privileged provider or its descendants may survive that hangup.
+            stopPty();
+        }
+        return result;
     }
 
-    private boolean signalChild() {
+    /** Existing callers can use a boolean acknowledgement. */
+    public boolean finishIfRunning() {
+        return terminate(false) == Termination.ACCEPTED;
+    }
+
+    private Termination signalChild() {
         try {
             Os.kill(mShellPid, OsConstants.SIGKILL);
             mTerminationRequested = true;
-            return true;
+            return Termination.ACCEPTED;
         } catch (ErrnoException e) {
+            if (e.errno == OsConstants.ESRCH) return Termination.ALREADY_EXITED;
             Logger.logWarn(mClient, LOG_TAG, "Failed sending SIGKILL: " + e.getMessage());
-            return false;
+            return e.errno == OsConstants.EPERM ? Termination.PERMISSION_DENIED : Termination.UNAVAILABLE;
         }
     }
 

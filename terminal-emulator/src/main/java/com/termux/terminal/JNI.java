@@ -11,6 +11,9 @@ final class JNI {
     static native int spawn(byte[] command, byte[] cwd, byte[][] arguments, byte[][] environment,
                             int[] result, int rows, int columns, int cellWidth, int cellHeight);
 
+    /** Releases a master descriptor when Java adoption fails. */
+    static native void closeMaster(int fd);
+
     static native void setPtyWindowSize(int fd, int rows, int cols, int cellWidth, int cellHeight);
 
     /** Waits without reaping so the process's PID cannot be reassigned until its owner clears it. */

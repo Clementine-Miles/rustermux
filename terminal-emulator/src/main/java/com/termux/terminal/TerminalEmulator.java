@@ -156,6 +156,9 @@ public final class TerminalEmulator {
     public static final int TERMINAL_TRANSCRIPT_ROWS_MIN = 100;
     public static final int TERMINAL_TRANSCRIPT_ROWS_MAX = 50000;
     public static final int DEFAULT_TERMINAL_TRANSCRIPT_ROWS = 2000;
+    public static final int MAX_COLUMNS = 2048;
+    public static final int MAX_SCREEN_ROWS = 1024;
+    public static final int MAX_BUFFER_CELLS = 512 * 1024;
 
 
     /* The supported terminal cursor styles. */
@@ -349,9 +352,13 @@ public final class TerminalEmulator {
         }
     }
 
+    private final int mRequestedTranscriptRows;
+
     public TerminalEmulator(TerminalOutput session, int columns, int rows, int cellWidthPixels, int cellHeightPixels, Integer transcriptRows, TerminalSessionClient client) {
+        validateDimensions(columns, rows, cellWidthPixels, cellHeightPixels);
         mSession = session;
-        mScreen = mMainBuffer = new TerminalBuffer(client, columns, getTerminalTranscriptRows(transcriptRows), rows);
+        mRequestedTranscriptRows = getTerminalTranscriptRows(transcriptRows);
+        mScreen = mMainBuffer = new TerminalBuffer(client, columns, mainBufferRows(columns, rows), rows);
         mAltBuffer = new TerminalBuffer(client, columns, rows, rows);
         mClient = client;
         mRows = rows;
@@ -411,14 +418,24 @@ public final class TerminalEmulator {
         }
     }
 
+    static void validateDimensions(int columns, int rows, int width, int height) {
+        if (columns < 2 || columns > MAX_COLUMNS || rows < 2 || rows > MAX_SCREEN_ROWS ||
+            (long) columns * rows > MAX_BUFFER_CELLS || width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("Invalid terminal geometry: " + columns + " by " + rows);
+        }
+    }
+
+    private int mainBufferRows(int columns, int rows) {
+        return Math.max(rows, Math.min(mRequestedTranscriptRows, MAX_BUFFER_CELLS / columns));
+    }
+
     public void resize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+        validateDimensions(columns, rows, cellWidthPixels, cellHeightPixels);
         this.mCellWidthPixels = cellWidthPixels;
         this.mCellHeightPixels = cellHeightPixels;
 
         if (mRows == rows && mColumns == columns) {
             return;
-        } else if (columns < 2 || rows < 2) {
-            throw new IllegalArgumentException("rows=" + rows + ", columns=" + columns);
         }
 
         if (mRows != rows) {
@@ -443,7 +460,7 @@ public final class TerminalEmulator {
 
     private void resizeScreen() {
         final int[] cursor = {mCursorCol, mCursorRow};
-        int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
+        int newTotalRows = (mScreen == mAltBuffer) ? mRows : mainBufferRows(mColumns, mRows);
         mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(), isAlternateBufferActive());
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];

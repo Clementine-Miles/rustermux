@@ -8,7 +8,7 @@ public final class TerminalLaunchException extends RuntimeException {
     private static final String[] OPERATIONS = {
         "start PTY", "open PTY", "unlock PTY", "locate PTY slave", "open startup pipe", "fork",
         "create child session", "open PTY slave", "duplicate PTY slave", "chdir", "execve",
-        "read startup status"
+        "read startup status", "set controlling terminal"
     };
 
     private final String operation;

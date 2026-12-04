@@ -18,7 +18,8 @@
 
 enum LaunchOperation {
     OPEN_MASTER = 1, UNLOCK_MASTER, READ_SLAVE_NAME, STARTUP_PIPE, FORK_CHILD,
-    CREATE_SESSION, OPEN_SLAVE, DUPLICATE_SLAVE, CHANGE_DIRECTORY, EXECUTE, READ_STARTUP_RESULT
+    CREATE_SESSION, OPEN_SLAVE, DUPLICATE_SLAVE, CHANGE_DIRECTORY, EXECUTE, READ_STARTUP_RESULT,
+    SET_CONTROLLING_TERMINAL
 };
 
 struct LaunchFailure {
@@ -162,8 +163,9 @@ static int create_subprocess(const char *cmd, const char *cwd, char *const argv[
         sigprocmask(SIG_UNBLOCK, &signals, NULL);
 
         if (setsid() < 0) fail_child(errors[1], CREATE_SESSION);
-        int slave = open(slave_name, O_RDWR);
+        int slave = open(slave_name, O_RDWR | O_NOCTTY);
         if (slave < 0) fail_child(errors[1], OPEN_SLAVE);
+        if (ioctl(slave, TIOCSCTTY, 0) < 0) fail_child(errors[1], SET_CONTROLLING_TERMINAL);
         for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
             if (dup2(slave, fd) < 0) fail_child(errors[1], DUPLICATE_SLAVE);
         }
@@ -243,6 +245,12 @@ static char **copy_strings(JNIEnv *env, jobjectArray data)
     return strings;
 }
 
+static unsigned short pty_pixels(jint cells, jint pixels_per_cell)
+{
+    int64_t pixels = (int64_t) cells * pixels_per_cell;
+    return pixels > UINT16_MAX ? UINT16_MAX : (unsigned short) pixels;
+}
+
 JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
         JNIEnv *env, jclass TERMUX_UNUSED(clazz), jbyteArray command, jbyteArray cwd,
         jobjectArray args, jobjectArray environment, jintArray result, jint rows, jint columns,
@@ -262,8 +270,8 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
     if (envp != NULL) {
         struct winsize size = {
             .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns,
-            .ws_xpixel = (unsigned short) ((int64_t) columns * cell_width),
-            .ws_ypixel = (unsigned short) ((int64_t) rows * cell_height)
+            .ws_xpixel = pty_pixels(columns, cell_width),
+            .ws_ypixel = pty_pixels(rows, cell_height)
         };
         master = create_subprocess(native_command, native_cwd, argv, envp, &size, &pid, &failure);
     } else if (!(*env)->ExceptionCheck(env)) {
@@ -288,6 +296,12 @@ JNIEXPORT jint JNICALL Java_com_termux_terminal_JNI_spawn(
     return master;
 }
 
+JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_closeMaster(
+        JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd)
+{
+    close(fd);
+}
+
 JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(
         JNIEnv *TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fd,
         jint rows, jint cols, jint cell_width, jint cell_height)
@@ -295,7 +309,7 @@ JNIEXPORT void JNICALL Java_com_termux_terminal_JNI_setPtyWindowSize(
     struct winsize size = {
         .ws_row = (unsigned short) rows, .ws_col = (unsigned short) cols,
         .ws_xpixel = (unsigned short) ((int64_t) cols * cell_width),
-        .ws_ypixel = (unsigned short) ((int64_t) rows * cell_height)
+        .ws_ypixel = pty_pixels(rows, cell_height)
     };
     ioctl(fd, TIOCSWINSZ, &size);
 }

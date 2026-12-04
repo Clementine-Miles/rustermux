@@ -2,6 +2,7 @@
 """Host regression test for the real native CLI with an Activity Manager fixture."""
 
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +39,131 @@ if method == 'DropStatus':
     sys.exit(0)
 with endpoint('status') as stream:
     stream.sendall(b'0' if method == 'Copy' else b'1')
+"""
+
+
+JNI_PROBE = """
+package com.termux.shared.net.socket.local;
+
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+public class LocalSocketManager {
+    static native int createServerSocket(byte[] path, int backlog);
+    static native boolean isStaleFilesystemSocket(byte[] path);
+    static native int closeSocket(int fd);
+    static native int accept(int fd);
+    static native int read(int fd, byte[] data);
+    static native int send(int fd, byte[] data);
+    static native int setTimeouts(int fd, int millis);
+    static native int readPeerCredentials(int fd, int[] credentials);
+
+    private static void check(boolean pass, String message) {
+        if (!pass) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.load(args[0]);
+        byte[] path = args[1].getBytes(StandardCharsets.UTF_8);
+        int server = createServerSocket(path, 8);
+        check(server >= 0, "bind");
+        try {
+            check(createServerSocket(new byte[108], 8) < 0, "reject overlong address");
+            check(createServerSocket(path, 0) < 0, "reject invalid backlog");
+            check(createServerSocket(path, 8) < 0, "leave existing listener bound");
+            check(!isStaleFilesystemSocket(path), "do not unlink live socket");
+            int probe = accept(server);
+            check(probe >= 0 && closeSocket(probe) == 0, "close liveness probe");
+
+            try (var peer = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+                peer.connect(UnixDomainSocketAddress.of(args[1]));
+                int client = accept(server);
+                check(client >= 0, "accept");
+                try {
+                    int[] credentials = new int[3];
+                    check(readPeerCredentials(client, credentials) == 0 &&
+                        credentials[0] == ProcessHandle.current().pid(), "SO_PEERCRED");
+                    check(setTimeouts(client, -1) < 0 && setTimeouts(client, 1000) == 0, "timeouts");
+                    byte[] bytes = {0, 1, (byte) 0xff};
+                    ByteBuffer request = ByteBuffer.wrap(bytes);
+                    while (request.hasRemaining()) peer.write(request);
+                    byte[] received = new byte[3];
+                    int offset = 0;
+                    while (offset < received.length) {
+                        byte[] chunk = new byte[received.length - offset];
+                        int count = read(client, chunk);
+                        check(count > 0, "read");
+                        System.arraycopy(chunk, 0, received, offset, count);
+                        offset += count;
+                    }
+                    check(Arrays.equals(bytes, received), "request byte boundaries");
+                    check(send(client, bytes) == 0, "send");
+                    ByteBuffer reply = ByteBuffer.allocate(bytes.length);
+                    while (reply.hasRemaining()) check(peer.read(reply) > 0, "read reply");
+                    check(Arrays.equals(bytes, reply.array()), "reply byte boundaries");
+                    peer.shutdownOutput();
+                    check(read(client, received) == 0, "EOF");
+                } finally {
+                    closeSocket(client);
+                }
+            }
+        } finally {
+            closeSocket(server);
+        }
+        check(isStaleFilesystemSocket(path), "recognize refused stale socket");
+    }
+}
+"""
+
+
+PTY_PROBE = r"""
+package com.termux.terminal;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+public class JNI {
+    static native int spawn(byte[] executable, byte[] cwd, byte[][] argv, byte[][] environment,
+                            int[] result, int rows, int cols, int width, int height);
+    static native void closeMaster(int fd);
+    static native int observeExit(int pid);
+    static native int reap(int pid);
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void check(boolean pass, String message) {
+        if (!pass) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) {
+        System.load(args[0]);
+        int[] result = new int[3];
+        byte[][] argv = {
+            bytes("custom-shell-name"), bytes("-c"),
+            bytes("test -t 0 && test -t 1 && : </dev/tty && " +
+                  "test \"$1\" = '' && test \"$2\" = 'two words 雪' && exit 42"),
+            bytes("test"), bytes(""), bytes("two words 雪")
+        };
+        int descriptor = spawn(bytes("/bin/sh"), bytes("/"), argv, new byte[0][], result, 24, 80, 8, 16);
+        check(descriptor >= 0 && result[0] > 0, "spawn: " + Arrays.toString(result));
+        try {
+            check(observeExit(result[0]) == 0, "observeExit");
+            check(reap(result[0]) == 42, "controlling terminal and argv boundaries");
+        } finally {
+            closeMaster(descriptor);
+        }
+
+        check(spawn(bytes("/nonexistent-rustermux-command"), bytes("/"), argv, new byte[0][],
+              result, 24, 80, 8, 16) < 0 && result[0] == 0 && result[2] == 2,
+              "exec failure reports ENOENT without transferring ownership");
+    }
+}
 """
 
 
@@ -92,6 +218,36 @@ class TransportTest(unittest.TestCase):
             os.close(directory)
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"forwarding stdin", result.stderr)
+
+
+    def run_jni_probe(self, class_name, fixture_text, relative_source, compiler, standard):
+        javac = shutil.which("javac")
+        if os.getenv("JAVA_HOME"):
+            javac = Path(os.environ["JAVA_HOME"]) / "bin/javac"
+        self.assertIsNotNone(javac, "JNI transport tests require a JDK")
+        javac = Path(javac).resolve()
+        java = javac.with_name("java")
+        include = javac.parents[1] / "include"
+        source = SOURCE.parents[5] / relative_source
+        directory = Path(self.directory.name)
+        short_name = class_name.rsplit(".", 1)[1]
+        library = directory / f"lib{short_name}.so"
+        subprocess.run([compiler, standard, "-Wall", "-Wextra", "-Werror",
+                        "-fPIC", "-shared", "-I", str(include), "-I", str(include / "linux"),
+                        str(source), "-o", str(library)], check=True)
+        fixture = directory / f"{short_name}.java"
+        fixture.write_text(fixture_text, encoding="utf-8")
+        subprocess.run([str(javac), "-d", str(directory), str(fixture)], check=True)
+        subprocess.run([str(java), "--enable-native-access=ALL-UNNAMED", "-cp", str(directory), class_name,
+                        str(library), str(directory / "am.sock")], check=True, timeout=10)
+
+    def test_local_socket_jni_errno_and_descriptor_contract(self):
+        self.run_jni_probe("com.termux.shared.net.socket.local.LocalSocketManager", JNI_PROBE,
+                           "termux-shared/src/main/cpp/local-socket.cpp", os.getenv("CXX", "c++"), "-std=c++17")
+
+    def test_pty_jni_spawn_and_reap_contract(self):
+        self.run_jni_probe("com.termux.terminal.JNI", PTY_PROBE,
+                           "terminal-emulator/src/main/jni/termux.c", os.getenv("CC", "cc"), "-std=c11")
 
 
 if __name__ == "__main__":

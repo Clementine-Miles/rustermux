@@ -251,8 +251,7 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
-        // newRows > mTotalRows should not normally happen since mTotalRows is TRANSCRIPT_ROWS (10000):
-        if (newColumns == mColumns && newRows <= mTotalRows) {
+        if (newColumns == mColumns && (newTotalRows == mTotalRows || altScreen && newRows < mTotalRows)) {
             // Fast resize where just the rows changed.
             int shiftDownOfTopRow = mScreenRows - newRows;
             if (shiftDownOfTopRow > 0 && shiftDownOfTopRow < mScreenRows) {
@@ -276,15 +275,24 @@ public final class TerminalBuffer {
             }
             mScreenFirstRow += shiftDownOfTopRow;
             mScreenFirstRow = (mScreenFirstRow < 0) ? (mScreenFirstRow + mTotalRows) : (mScreenFirstRow % mTotalRows);
-            mTotalRows = newTotalRows;
-            mActiveTranscriptRows = altScreen ? 0 : Math.max(0, mActiveTranscriptRows + shiftDownOfTopRow);
+            if (newTotalRows != mTotalRows) {
+                // Retain the selected alternate-screen rows before changing the ring modulus.
+                TerminalRow[] resized = new TerminalRow[newTotalRows];
+                for (int row = 0; row < newRows; row++)
+                    resized[row] = mLines[(mScreenFirstRow + row) % mTotalRows];
+                mLines = resized;
+                mTotalRows = newTotalRows;
+                mScreenFirstRow = 0;
+            }
+            mActiveTranscriptRows = altScreen ? 0 :
+                Math.min(mTotalRows - newRows, Math.max(0, mActiveTranscriptRows + shiftDownOfTopRow));
             cursor[1] -= shiftDownOfTopRow;
             mScreenRows = newRows;
         } else {
             // Copy away old state and update new:
             TerminalRow[] oldLines = mLines;
             mLines = new TerminalRow[newTotalRows];
-            for (int i = 0; i < newTotalRows; i++)
+            for (int i = 0; i < newRows; i++)
                 mLines[i] = new TerminalRow(newColumns, currentStyle);
 
             final int oldActiveTranscriptRows = mActiveTranscriptRows;
@@ -341,8 +349,7 @@ public final class TerminalBuffer {
                     if (cursorAtThisRow) justToCursor = true;
                 } else {
                     for (int i = 0; i < oldLine.getSpaceUsed(); i++)
-                        // NEWLY INTRODUCED BUG! Should not index oldLine.mStyle with char indices
-                        if (oldLine.mText[i] != ' '/* || oldLine.mStyle[i] != currentStyle */)
+                        if (oldLine.mText[i] != ' ')
                             lastNonSpaceIndex = i + 1;
                 }
 

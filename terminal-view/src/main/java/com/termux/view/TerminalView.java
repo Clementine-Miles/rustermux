@@ -948,8 +948,11 @@ public final class TerminalView extends View {
         if (viewWidth == 0 || viewHeight == 0 || mTermSession == null) return;
 
         // Set to 80 and 24 if you want to enable vttest.
-        int newColumns = Math.max(4, (int) (viewWidth / mRenderer.mFontWidth));
-        int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+        int newColumns = Math.min(TerminalEmulator.MAX_COLUMNS,
+            Math.max(4, (int) (viewWidth / mRenderer.mFontWidth)));
+        int maxRows = Math.min(TerminalEmulator.MAX_SCREEN_ROWS, TerminalEmulator.MAX_BUFFER_CELLS / newColumns);
+        int newRows = Math.min(maxRows,
+            Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing));
 
         if (mEmulator == null || (newColumns != mEmulator.mColumns || newRows != mEmulator.mRows)) {
             mTermSession.updateSize(newColumns, newRows, (int) mRenderer.getFontWidth(), mRenderer.getFontLineSpacing());

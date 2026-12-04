@@ -20,6 +20,10 @@ public interface TerminalSessionClient {
 
     void onPasteTextFromClipboard(@Nullable TerminalSession session);
 
+    default void onInputRejected(@NonNull TerminalSession session) {
+        logWarn("TerminalSession", "Terminal input queue is full");
+    }
+
     void onBell(@NonNull TerminalSession session);
 
     void onColorsChanged(@NonNull TerminalSession session);
