@@ -3,7 +3,9 @@ package com.termux.app.terminal;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.termux.R;
 import com.termux.app.TermuxService;
+import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.terminal.TerminalSession;
 
@@ -49,6 +51,11 @@ public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSess
     @Override
     public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
         if (observer != null) observer.onPasteTextFromClipboard(session);
+    }
+
+    @Override
+    public void onInputRejected(@NonNull TerminalSession session) {
+        Logger.showToast(service, service.getString(R.string.terminal_input_queue_full), false);
     }
 
     @Override

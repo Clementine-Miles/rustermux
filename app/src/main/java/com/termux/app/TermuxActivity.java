@@ -29,6 +29,9 @@ import android.widget.Toast;
 
 import com.termux.R;
 import com.termux.app.terminal.SessionRegistry.SessionInfo;
+import com.termux.app.SessionLaunchRequests.Profile;
+import com.termux.shared.shell.command.ExecutionRequest;
+import com.termux.shared.shell.command.ExecutionRequest.Privilege;
 import com.termux.app.terminal.SessionTabs;
 import com.termux.app.terminal.TermuxActivityRootView;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
@@ -235,7 +238,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             if (shortcutLaunch) enqueueShortcut(getIntent());
         } else {
             mSessionRequests = new SessionLaunchRequests(savedInstanceState.getBoolean(ARG_INITIAL_SESSION),
-                savedInstanceState.getBooleanArray(ARG_SESSION_REQUESTS));
+                savedInstanceState.getStringArray(ARG_SESSION_REQUESTS));
             String previousProcess = savedInstanceState.getString(ARG_PROCESS);
             mPreviousProcessHadSessions = previousProcess != null && !PROCESS_MARKER.equals(previousProcess)
                 && savedInstanceState.getBoolean(ARG_HAD_SESSIONS);
@@ -386,7 +389,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     public void onSaveInstanceState(@NonNull Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(ARG_INITIAL_SESSION, mSessionRequests.hasInitial());
-        state.putBooleanArray(ARG_SESSION_REQUESTS, mSessionRequests.savedRequests());
+        state.putStringArray(ARG_SESSION_REQUESTS, mSessionRequests.savedRequests());
         state.putString(ARG_PROCESS, PROCESS_MARKER);
         state.putBoolean(ARG_HAD_SESSIONS, mTermuxService != null && mTermuxService.getActiveTerminal() != null);
     }
@@ -400,7 +403,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     private boolean enqueueShortcut(@Nullable Intent intent) {
         if (intent == null || !Intent.ACTION_RUN.equals(intent.getAction())) return false;
-        mSessionRequests.add(intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false));
+        queueSession(intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_FAILSAFE_SESSION, false) ? Profile.FAILSAFE : Profile.USERLAND);
         return true;
     }
 
@@ -414,36 +417,57 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     public void requestNewSession(boolean failsafe) {
-        mSessionRequests.add(failsafe);
+        requestNewSession(failsafe ? Profile.FAILSAFE : Profile.USERLAND);
+    }
+
+    private void requestNewSession(Profile profile) {
+        queueSession(profile);
         startRequestedSessions();
     }
 
-    private void startRequestedSessions() {
-        if (mTermuxService == null || !mIsVisible || isFinishing()) return;
-        Boolean failsafe;
-        while ((failsafe = mSessionRequests.next(mTermuxService.getActiveTerminal() != null)) != null) {
-            if (!failsafe && !mBootstrapReady) {
-                if (!mBootstrapInProgress) {
-                    mBootstrapInProgress = true;
-                    TermuxInstaller.setupBootstrapIfNeeded(this, () -> {
-                        mBootstrapInProgress = false;
-                        mBootstrapReady = true;
-                        startRequestedSessions();
-                    });
-                }
-                return;
-            }
+    private void queueSession(Profile profile) {
+        if (!mSessionRequests.add(profile)) showSessionLimit();
+    }
 
-            mSessionRequests.consume();
+    private void showSessionLimit() {
+        if (isFinishing() || isDestroyed()) return;
+        Logger.showToast(this, getString(R.string.msg_max_terminals_reached), true);
+    }
+
+    private void startRequestedSessions() {
+        if (mTermuxService == null || !mIsVisible || isFinishing() || isDestroyed()) return;
+        ExecutionRequest request;
+        while ((request = mSessionRequests.poll(mTermuxService.getActiveTerminal() != null, mBootstrapReady)) != null) {
             if (mTermuxService.getSessions().size() >= TermuxService.MAX_SESSIONS) {
                 mSessionRequests.clear();
-                new AlertDialog.Builder(this).setTitle(R.string.title_max_terminals_reached)
-                    .setMessage(R.string.msg_max_terminals_reached).setPositiveButton(android.R.string.ok, null).show();
+                showSessionLimit();
                 return;
             }
-            if (!mTermuxService.createSession(failsafe, null)) continue;
-            mTerminalView.requestFocus();
+            if (mTermuxService.createSession(request)) mTerminalView.requestFocus();
         }
+        if (mSessionRequests.needsBootstrap() && !mBootstrapReady && !mBootstrapInProgress) {
+            mBootstrapInProgress = true;
+            TermuxInstaller.setupBootstrapIfNeeded(this, ready -> {
+                mBootstrapInProgress = false;
+                mBootstrapReady = ready;
+                if (!ready) mSessionRequests.bootstrapFailed();
+                startRequestedSessions();
+            });
+        }
+    }
+
+    private void confirmRootShell() {
+        if (mTermuxService == null || !mIsVisible) return;
+        TermuxService authorizedService = mTermuxService;
+        new AlertDialog.Builder(this).setTitle(R.string.action_new_root_session)
+            .setMessage(R.string.confirm_root_session)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.action_new_root_session, (dialog, which) -> {
+                if (mIsVisible && !isFinishing() && !isDestroyed() && mTermuxService == authorizedService &&
+                    !authorizedService.openAuthorizedRootSession()) {
+                    showSessionLimit();
+                }
+            }).show();
     }
 
     @Override
@@ -451,8 +475,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         Logger.logDebug(LOG_TAG, "onServiceDisconnected");
 
         mTermuxService = null;
-        // Respect being stopped from the {@link TermuxService} notification action.
-        finishActivityIfNotFinishing();
+        mTermuxTerminalSessionActivityClient.onSessionsChanged();
     }
 
 
@@ -541,7 +564,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     public void toggleExtraKeys() {
         boolean current = configuration().get(ConfigKeys.SHOW_EXTRA_KEYS);
         mConfig.setAsync(ConfigKeys.SHOW_EXTRA_KEYS, current, !current, update -> {
-            if (!update.succeeded() && !isDestroyed()) reportConfigError(update.diagnostic());
+            if (!update.succeeded() && !isDestroyed() && mConfig.isCurrent(update)) reportConfigError(update.diagnostic());
         });
     }
 
@@ -587,6 +610,10 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         mSessionMenu = menu;
         menu.setOnDismissListener(popup -> mSessionMenu = null);
         addSessionMenuItem(menu, R.string.action_new_session, () -> requestNewSession(false));
+        addSessionMenuItem(menu, R.string.action_new_native_session, () -> requestNewSession(Profile.ANDROID));
+        addSessionMenuItem(menu, R.string.action_new_root_session, this::confirmRootShell);
+        if (mSessionRequests.needsBootstrap())
+            addSessionMenuItem(menu, R.string.action_cancel_pending_sessions, mSessionRequests::clear);
         addSessionMenuItem(menu, R.string.action_new_session_failsafe, () -> requestNewSession(true));
         addSessionMenuItem(menu, showsSessionTabs() ? R.string.action_hide_session_tabs : R.string.action_show_session_tabs,
             this::toggleSessionTabs);
@@ -594,7 +621,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         if (mTermuxService != null) {
             for (SessionInfo info : mTermuxService.getSessions()) {
                 String name = info.name == null ? getString(R.string.unnamed_session, info.number) : info.name;
-                menu.getMenu().add(name).setOnMenuItemClickListener(item -> {
+                menu.getMenu().add(labelSession(info, name)).setOnMenuItemClickListener(item -> {
                     if (mTermuxService != null && mTermuxService.getTerminal(info.id) != null) {
                         mTermuxService.selectSession(info.id);
                         if (info.active) showSessionActions(info.id);
@@ -611,7 +638,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         if (terminal == null) return;
         CharSequence[] actions = {getText(R.string.title_rename_session), getText(R.string.action_move_session_left),
             getText(R.string.action_move_session_right), getText(R.string.action_reset_terminal),
-            getText(terminal.isRunning() ? R.string.action_terminate_session : R.string.action_close_session)};
+            getText((terminal.isRunning() || mTermuxService.isSessionStarting(id)) ? R.string.action_terminate_session : R.string.action_close_session)};
         new AlertDialog.Builder(this).setTitle(R.string.action_manage_session).setItems(actions, (dialog, index) -> {
             if (mTermuxService == null || mTermuxService.getTerminal(id) == null) return;
             switch (index) {
@@ -620,11 +647,16 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
                 case 2: mTermuxService.moveSession(id, 1); break;
                 case 3: onResetTerminalSession(terminal); break;
                 case 4:
-                    if (terminal.isRunning()) showKillSessionDialog(terminal);
+                    if (terminal.isRunning() || mTermuxService.isSessionStarting(id)) showKillSessionDialog(terminal);
                     else mTermuxService.closeSession(id);
                     break;
             }
         }).show();
+    }
+
+    private String labelSession(SessionInfo info, String name) {
+        return info.privilege == Privilege.AUTHORIZED_PROVIDER
+            ? getString(R.string.root_session_unverified_label, name) : name;
     }
 
     private void addSessionMenuItem(PopupMenu menu, int title, Runnable action) {
@@ -724,7 +756,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             case PREVIOUS: service.selectNeighbor(-1); break;
             case NEXT: service.selectNeighbor(1); break;
             case RENAME: mTermuxTerminalSessionActivityClient.renameSession(active); break;
-            case TERMINATE: if (active != null && active.isRunning()) showKillSessionDialog(active); break;
+            case TERMINATE: if (active != null && (active.isRunning() || service.isSessionStarting(active.mHandle))) showKillSessionDialog(active); break;
             case CLOSE: if (active != null) service.closeSession(active.mHandle); break;
             case MOVE_LEFT: if (active != null) service.moveSession(active.mHandle, -1); break;
             case MOVE_RIGHT: if (active != null) service.moveSession(active.mHandle, 1); break;
@@ -931,7 +963,9 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         if (mSessionTabs == null || mEmptySessionsMessage == null) return;
         List<SessionInfo> sessions = mTermuxService == null ? Collections.emptyList() : mTermuxService.getSessions();
         boolean empty = sessions.isEmpty();
-        boolean controlsVisible = showsSessionTabs() || mSessionControl || empty;
+        boolean rootActive = sessions.stream().anyMatch(info ->
+            info.active && info.privilege == Privilege.AUTHORIZED_PROVIDER);
+        boolean controlsVisible = showsSessionTabs() || mSessionControl || empty || rootActive;
         mScreen.setControlsVisible(controlsVisible);
         mSessionTabs.render(sessions, controlsVisible, mSessionControl, mUiColors);
         if (!empty) mPreviousProcessHadSessions = false;

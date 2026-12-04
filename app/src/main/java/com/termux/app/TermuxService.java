@@ -19,6 +19,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.termux.R;
+import com.termux.api.apis.SAFAPI;
+import com.termux.api.util.ResultReturner;
 import com.termux.app.terminal.SessionRegistry;
 import com.termux.app.terminal.SessionRegistry.SessionInfo;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
@@ -36,10 +38,14 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.notification.NotificationUtils;
 import com.termux.shared.android.PermissionUtils;
 import com.termux.shared.shell.command.ExecutionRequest;
-import com.termux.shared.shell.command.ExecutionRequest.Mode;
+import com.termux.shared.shell.command.ExecutionRequest.Environment;
+import com.termux.shared.shell.command.ExecutionRequest.Interaction;
+import com.termux.shared.shell.command.ExecutionRequest.Privilege;
+import com.termux.shared.shell.command.ExecutionRequest.Recovery;
 import com.termux.shared.termux.shell.command.environment.CommandPreparation;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalLaunchException;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -90,6 +96,17 @@ public final class TermuxService extends Service {
     /** If the user has executed the {@link TERMUX_SERVICE#ACTION_STOP_SERVICE} intent. */
     boolean mWantsToStop = false;
 
+    private static final String ACTION_SAF_TRANSFER = "com.termux.app.SAF_TRANSFER";
+    private int activeSafTransfers;
+
+    public static void startSafTransfer(Context context, Intent source) {
+        Intent transfer = new Intent(context, TermuxService.class).setAction(ACTION_SAF_TRANSFER)
+            .putExtra("safmethod", source.getStringExtra("safmethod"))
+            .putExtra("uri", source.getStringExtra("uri"));
+        ResultReturner.copyIntentExtras(source, transfer);
+        context.startForegroundService(transfer);
+    }
+
     private static final String LOG_TAG = "TermuxService";
 
     @Override
@@ -130,6 +147,18 @@ public final class TermuxService extends Service {
                     Logger.logDebug(LOG_TAG, "ACTION_WAKE_UNLOCK intent received");
                     actionReleaseWakeLock(true);
                     break;
+                case ACTION_SAF_TRANSFER:
+                    if (mWantsToStop) {
+                        ResultReturner.returnTransferData(intent, out -> { throw new IOException("Terminal service is stopping"); }, () -> {});
+                        break;
+                    }
+                    activeSafTransfers++;
+                    SAFAPI.runTransfer(this, intent, () -> mHandler.post(() -> {
+                        activeSafTransfers--;
+                        updateNotification();
+                    }));
+                    updateNotification();
+                    break;
                 case TERMUX_SERVICE.ACTION_SERVICE_EXECUTE:
                     Logger.logDebug(LOG_TAG, "ACTION_SERVICE_EXECUTE intent received");
                     actionServiceExecute(intent);
@@ -150,12 +179,14 @@ public final class TermuxService extends Service {
         Logger.logVerbose(LOG_TAG, "onDestroy");
 
         config.removeObserver(configObserver);
-        if (tasks.isEmpty() && hasInitializedPrefix())
+        if (tasks.isEmpty() && activeSafTransfers == 0 && hasInitializedPrefix())
             TermuxShellUtils.cleanTemporaryFilesOnExit(config.snapshot().get(ConfigKeys.TMP_CLEANUP_DAYS));
 
         actionReleaseWakeLock(false);
-        if (!mWantsToStop)
+        if (!mWantsToStop) {
+            mWantsToStop = true;
             stopSessions();
+        }
 
 
         runStopForeground();
@@ -207,9 +238,14 @@ public final class TermuxService extends Service {
     private void stopSessions() {
         for (SessionInfo session : sessions.snapshot()) {
             TerminalSession terminal = sessions.get(session.id);
-            if (terminal != null) terminal.finishIfRunning();
+            if (terminal == null) continue;
+            if (sessions.close(session.id)) continue;
+            TerminalSession.Termination outcome = terminal.terminate(true);
+            if (outcome == TerminalSession.Termination.PERMISSION_DENIED ||
+                outcome == TerminalSession.Termination.UNAVAILABLE) {
+                Logger.logWarn(LOG_TAG, "Terminal PTY is closing with child termination " + outcome);
+            }
         }
-        sessions.clear();
         for (AppShell task : tasks) task.detach();
         tasks.clear();
     }
@@ -277,7 +313,8 @@ public final class TermuxService extends Service {
         }
         boolean background = intent.getBooleanExtra(TERMUX_SERVICE.EXTRA_BACKGROUND, false);
         String directory = intent.getStringExtra(TERMUX_SERVICE.EXTRA_WORKDIR);
-        ExecutionRequest request = new ExecutionRequest(background ? Mode.BACKGROUND : Mode.TERMINAL,
+        ExecutionRequest request = new ExecutionRequest(background ? Interaction.PROCESS : Interaction.PTY,
+            Environment.USERLAND, Privilege.APPLICATION, Recovery.NORMAL,
             intent.getData() == null ? null : UriUtils.getUriFilePathWithFragment(intent.getData()),
             IntentUtils.getStringArrayExtraIfSet(intent, TERMUX_SERVICE.EXTRA_ARGUMENTS, null),
             directory == null && !background ? defaultWorkingDirectory() : directory, Map.of());
@@ -309,12 +346,23 @@ public final class TermuxService extends Service {
         updateNotification();
     }
 
-    public boolean createSession(boolean failsafe, @Nullable String name) {
-        TerminalSession active = getActiveTerminal();
-        String directory = active == null ? null : active.getCwd();
-        if (directory == null) directory = defaultWorkingDirectory();
-        return startTerminal(new ExecutionRequest(failsafe ? Mode.FAILSAFE : Mode.TERMINAL,
-            null, null, directory, Map.of()), name, null);
+    boolean createSession(ExecutionRequest request) {
+        if (request.interaction != Interaction.PTY || request.privilege != Privilege.APPLICATION)
+            throw new IllegalArgumentException("The session queue accepts ordinary PTY requests");
+        if (request.requiresBootstrap() && request.workingDirectory == null) {
+            TerminalSession active = sessions.active(Environment.USERLAND);
+            String directory = active == null ? null : active.getCwd();
+            request = new ExecutionRequest(request.interaction, request.profile, request.privilege, request.recovery,
+                request.executable, request.arguments.toArray(new String[0]),
+                directory == null ? defaultWorkingDirectory() : directory, request.environment);
+        }
+        return startTerminal(request, null, null);
+    }
+
+    // Only the positive button of the currently visible Activity calls this method.
+    boolean openAuthorizedRootSession() {
+        return startTerminal(new ExecutionRequest(Interaction.PTY, Environment.ANDROID,
+            Privilege.AUTHORIZED_PROVIDER, Recovery.NORMAL, null, null, null, Map.of()), null, null);
     }
 
     private String defaultWorkingDirectory() {
@@ -325,7 +373,7 @@ public final class TermuxService extends Service {
         if (mWantsToStop || sessions.size() >= MAX_SESSIONS) return false;
         TerminalSession previous = getActiveTerminal();
         TerminalSession terminal = new TerminalSession(config.snapshot().get(ConfigKeys.TRANSCRIPT_ROWS), terminalClient);
-        sessions.create(terminal.mHandle, name, terminal);
+        sessions.create(terminal.mHandle, name, terminal, request.privilege, request.profile);
         // Initialize the screen before attaching it. Resolution and process startup run off-main.
         terminal.initializeEmulatorAsync(INITIAL_COLUMNS, INITIAL_ROWS, 8, 16, () -> prepareTerminal(request), failure -> {
             if (sessions.get(terminal.mHandle) != terminal) return;
@@ -336,10 +384,13 @@ public final class TermuxService extends Service {
                 boolean wasActive = getActiveTerminal() == terminal;
                 sessions.creationFailed(terminal.mHandle);
                 if (wasActive && previous != null) sessions.select(previous.mHandle);
-                showLaunchFailure(failure);
+                if (!mWantsToStop && !(failure instanceof TerminalLaunchException launch &&
+                    launch.getErrno() == android.system.OsConstants.ECANCELED)) showLaunchFailure(failure);
             }
-            notifySessionsChanged();
-            updateNotification();
+            if (!mWantsToStop) {
+                notifySessionsChanged();
+                updateNotification();
+            }
         });
         notifySessionsChanged();
         updateNotification();
@@ -348,7 +399,7 @@ public final class TermuxService extends Service {
 
     private TerminalSession.PtyLaunch prepareTerminal(ExecutionRequest request) throws IOException {
         CommandPreparation.Prepared launch = TermuxShellEnvironment.prepare(this, request);
-        return new TerminalSession.PtyLaunch(launch.command().get(0), launch.directory().toString(),
+        return new TerminalSession.PtyLaunch(launch.executable(), launch.directory().toString(),
             launch.terminalArguments(), launch.terminalEnvironment());
     }
 
@@ -359,8 +410,11 @@ public final class TermuxService extends Service {
 
     public void onTerminalProcessFinished(@NonNull TerminalSession terminal) {
         if (sessions.exited(terminal.mHandle)) {
-            notifySessionsChanged();
-            updateNotification();
+            if (mWantsToStop) sessions.close(terminal.mHandle);
+            else {
+                notifySessionsChanged();
+                updateNotification();
+            }
         }
     }
 
@@ -402,13 +456,28 @@ public final class TermuxService extends Service {
 
     public boolean terminateSession(String id) {
         TerminalSession terminal = getTerminal(id);
-        if (terminal == null || !sessions.terminating(id)) return false;
-        if (!terminal.finishIfRunning()) {
+        if (terminal == null) return false;
+        if (sessions.isStarting(id)) {
+            TerminalSession.Termination outcome = terminal.terminate(true);
+            return outcome == TerminalSession.Termination.ACCEPTED || outcome == TerminalSession.Termination.CLEANUP_PENDING;
+        }
+        if (!sessions.terminating(id)) return false;
+        boolean root = sessions.requestsRoot(id);
+        TerminalSession.Termination outcome = terminal.terminate(root);
+        if (outcome == TerminalSession.Termination.PERMISSION_DENIED && root) {
+            Logger.showToast(this, getString(R.string.root_session_cleanup_pending), true);
+        } else if (outcome != TerminalSession.Termination.ACCEPTED &&
+            outcome != TerminalSession.Termination.ALREADY_EXITED &&
+            outcome != TerminalSession.Termination.CLEANUP_PENDING) {
             sessions.terminationFailed(id);
             return false;
         }
         notifySessionsChanged();
         return true;
+    }
+
+    public boolean isSessionStarting(String id) {
+        return sessions.isStarting(id);
     }
 
     public void closeSession(String id) {
@@ -478,7 +547,7 @@ public final class TermuxService extends Service {
 
         // Set notification text
         int sessionCount = sessions.size();
-        int taskCount = tasks.size();
+        int taskCount = tasks.size() + activeSafTransfers;
         String notificationText = sessionCount + " session" + (sessionCount == 1 ? "" : "s");
         if (taskCount > 0) {
             notificationText += ", " + taskCount + " task" + (taskCount == 1 ? "" : "s");
@@ -538,7 +607,7 @@ public final class TermuxService extends Service {
     /** The empty UI can stay bound without a foreground notification. */
     private void updateNotification() {
         if (mWantsToStop) return;
-        if (mWakeLock == null && sessions.size() == 0 && tasks.isEmpty()) {
+        if (mWakeLock == null && sessions.size() == 0 && tasks.isEmpty() && activeSafTransfers == 0) {
             if (activityBound) runStopForeground();
             else requestStopService();
         } else if (!foreground) {

@@ -52,8 +52,8 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     public void onSessionsChanged() {
         TermuxService service = mActivity.getTermuxService();
-        if (service == null || !mActivity.isVisible()) return;
-        TerminalSession active = service.getActiveTerminal();
+        if (!mActivity.isVisible()) return;
+        TerminalSession active = service == null ? null : service.getActiveTerminal();
         if (mActivity.getTerminalView().attachSession(active) && active != null) {
             notifyOfSessionChange();
         }

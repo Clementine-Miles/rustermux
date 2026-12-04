@@ -14,6 +14,7 @@ import android.widget.LinearLayout;
 import com.termux.R;
 import com.termux.app.ui.AppIcons;
 import com.termux.app.terminal.SessionRegistry.SessionInfo;
+import com.termux.shared.shell.command.ExecutionRequest.Privilege;
 import com.termux.shared.view.UiColors;
 
 import java.util.HashMap;
@@ -93,6 +94,8 @@ public final class SessionTabs extends LinearLayout {
             }
 
             String label = info.name == null ? context.getString(R.string.unnamed_session, info.number) : info.name;
+            if (info.privilege == Privilege.AUTHORIZED_PROVIDER)
+                label = context.getString(R.string.root_session_unverified_label, label);
             if (info.state == SessionRegistry.State.EXITED) label = context.getString(R.string.finished_session_name, label);
             else if (info.state == SessionRegistry.State.TERMINATING) label = context.getString(R.string.terminating_session_name, label);
             else if (info.state == SessionRegistry.State.CREATED) label = context.getString(R.string.starting_session_name, label);

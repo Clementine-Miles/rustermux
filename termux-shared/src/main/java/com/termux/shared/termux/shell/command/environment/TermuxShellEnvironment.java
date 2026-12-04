@@ -26,42 +26,67 @@ import java.util.TreeMap;
 public final class TermuxShellEnvironment {
     private static final String LOG_TAG = "TermuxShellEnvironment";
     public static final List<String> LOGIN_SHELL_BINARIES = List.of("login", "bash", "zsh", "fish", "sh");
+    private static final List<String> ROOT_PROVIDERS = List.of("/system/bin/su", "/system/xbin/su");
     private static final String APP_VARIABLE = "TERMUX_APP__";
-    private static final List<String> INHERITED_VARIABLES = List.of(
-        "ANDROID_ASSETS", "ANDROID_DATA", "ANDROID_ROOT", "ANDROID_STORAGE", "EXTERNAL_STORAGE",
-        "ANDROID_RUNTIME_ROOT", "ANDROID_ART_ROOT", "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT",
-        "BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH", "SYSTEMSERVERCLASSPATH");
 
     private TermuxShellEnvironment() {}
 
-    /** Request overrides apply before the actual PWD. Recovery does not require the package prefix. */
     public static CommandPreparation.Prepared prepare(Context context, ExecutionRequest request) throws IOException {
-        boolean recovery = request.mode == ExecutionRequest.Mode.FAILSAFE;
-        Map<String, String> environment = buildEnvironment(context, recovery);
-        environment.putAll(request.environment);
         try {
-            Path home = TermuxConstants.TERMUX_HOME_DIR.toPath();
-            Path recoveryDirectory = recovery ? context.getFilesDir().toPath() : null;
-            Path directory = CommandPreparation.resolveDirectory(home, request.workingDirectory, recoveryDirectory);
+            boolean userland = request.requiresBootstrap();
+            boolean root = request.privilege == ExecutionRequest.Privilege.AUTHORIZED_PROVIDER;
+            boolean failsafe = request.recovery == ExecutionRequest.Recovery.FAILSAFE;
+            Map<String, String> environment;
+            Path directory;
+            if (root) {
+                // Start the provider at a system directory with no app-owned startup or loader paths.
+                environment = new TreeMap<>(Map.of("PATH", "/system/bin:/system/xbin", "TERM", "xterm-256color"));
+                directory = Path.of("/");
+            } else if (userland) {
+                environment = buildUserlandEnvironment(context);
+                environment.putAll(request.environment);
+                directory = CommandPreparation.resolveDirectory(TermuxConstants.TERMUX_HOME_DIR.toPath(),
+                    request.workingDirectory, null);
+            } else {
+                Path home = context.getFilesDir().toPath().resolve(failsafe ? "failsafe-home" : "native-home");
+                environment = request.profile == ExecutionRequest.Environment.CUSTOM
+                    ? new TreeMap<>(request.environment) : CommandPreparation.androidEnvironment(System.getenv());
+                environment.putIfAbsent("HOME", home.toString());
+                Path temporary = context.getCacheDir().toPath().resolve("native-tmp");
+                Files.createDirectories(temporary);
+                environment.putIfAbsent("TMPDIR", temporary.toString());
+                directory = CommandPreparation.resolveDirectory(home, request.workingDirectory, null);
+            }
             environment.put("PWD", directory.toString());
             CommandPreparation.validateInputs(request.arguments, environment);
 
             String executable = request.executable;
-            boolean login = executable == null && request.mode == ExecutionRequest.Mode.TERMINAL;
+            boolean login = executable == null && userland && request.interaction == ExecutionRequest.Interaction.PTY;
             if (executable == null) {
-                executable = switch (request.mode) {
-                    case TERMINAL -> findLoginShell();
-                    case FAILSAFE -> "/system/bin/sh";
-                    case BACKGROUND -> throw new IOException("No executable was specified");
-                };
+                if (root) executable = findRootProvider();
+                else if (request.interaction == ExecutionRequest.Interaction.PROCESS)
+                    throw new IOException("No executable was specified");
+                else executable = userland ? findLoginShell() : "/system/bin/sh";
             }
+            if (executable.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(executable))
+                throw new IOException("The requested executable is invalid");
             Path path = CommandPreparation.resolveExecutable(directory, executable, environment.get("PATH"));
-            Path legacyInterpreters = recovery ? null : Path.of(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
+            Path legacyInterpreters = userland && Files.isExecutable(path)
+                ? Path.of(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH) : null;
             List<String> command = CommandPreparation.prepareArguments(path, request.arguments, legacyInterpreters);
-            return new CommandPreparation.Prepared(directory, command, environment, login);
+            String argv0 = login && command.get(0).equals(path.toString()) ? "-" + path.getFileName() : command.get(0);
+            return new CommandPreparation.Prepared(directory, command, environment, argv0);
         } catch (InvalidPathException invalid) {
             throw new IOException("The requested executable or working directory is invalid", invalid);
         }
+    }
+
+    private static String findRootProvider() throws IOException {
+        for (String name : ROOT_PROVIDERS) {
+            Path provider = Path.of(name);
+            if (Files.isRegularFile(provider) && Files.isExecutable(provider)) return name;
+        }
+        throw new IOException("No accessible Root provider was found");
     }
 
     private static String findLoginShell() throws IOException {
@@ -72,12 +97,8 @@ public final class TermuxShellEnvironment {
         throw new IOException("No executable login shell was found in the package prefix");
     }
 
-    private static Map<String, String> buildEnvironment(Context context, boolean failsafe) {
-        Map<String, String> result = new TreeMap<>();
-        for (String name : INHERITED_VARIABLES) {
-            String value = System.getenv(name);
-            if (value != null) result.put(name, value);
-        }
+    private static Map<String, String> buildUserlandEnvironment(Context context) {
+        Map<String, String> result = CommandPreparation.androidEnvironment(System.getenv());
         ApplicationInfo app = context.getApplicationInfo();
         PackageInfo info = PackageUtils.getPackageInfoForPackage(context, context.getPackageName());
         if (info != null) {
@@ -105,13 +126,9 @@ public final class TermuxShellEnvironment {
         result.put("TERMUX__UID", uid);
         result.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
         result.put("PREFIX", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
-        result.put("PATH", failsafe ? System.getenv("PATH") : TermuxConstants.TERMUX_APP.API_COMMANDS_DIR_PATH +
+        result.put("PATH", TermuxConstants.TERMUX_APP.API_COMMANDS_DIR_PATH +
             "/bin:" + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
-        if (result.get("PATH") == null) result.put("PATH", "/system/bin");
-        result.put("TMPDIR", failsafe ? "/data/local/tmp" : TermuxConstants.TERMUX_TMP_PREFIX_DIR_PATH);
-        result.put("LANG", "en_US.UTF-8");
-        result.put("TERM", "xterm-256color");
-        result.put("COLORTERM", "truecolor");
+        result.put("TMPDIR", TermuxConstants.TERMUX_TMP_PREFIX_DIR_PATH);
         return result;
     }
 
@@ -121,7 +138,7 @@ public final class TermuxShellEnvironment {
         try {
             Path temporary = Files.createTempFile(destination.getParent(), ".termux-env-", ".tmp");
             try {
-                Files.write(temporary, CommandPreparation.dotenv(buildEnvironment(context, false)).getBytes(StandardCharsets.UTF_8));
+                Files.write(temporary, CommandPreparation.dotenv(buildUserlandEnvironment(context)).getBytes(StandardCharsets.UTF_8));
                 Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temporary);

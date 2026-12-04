@@ -1,5 +1,8 @@
 package com.termux.app.terminal;
 
+import com.termux.shared.shell.command.ExecutionRequest.Environment;
+import com.termux.shared.shell.command.ExecutionRequest.Privilege;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -18,6 +21,7 @@ public final class SessionRegistry<T> {
         public final int number;
         @Nullable public final String name;
         public final State state;
+        public final Privilege privilege;
         public final boolean active;
 
         private SessionInfo(Entry<?> entry, boolean active) {
@@ -25,6 +29,7 @@ public final class SessionRegistry<T> {
             number = entry.number;
             name = entry.name;
             state = entry.state;
+            privilege = entry.privilege;
             this.active = active;
         }
     }
@@ -33,14 +38,18 @@ public final class SessionRegistry<T> {
         final String id;
         final int number;
         final T session;
+        final Privilege privilege;
+        final Environment environment;
         String name;
         State state = State.CREATED;
 
-        Entry(String id, int number, String name, T session) {
+        Entry(String id, int number, String name, T session, Privilege privilege, Environment environment) {
             this.id = id;
             this.number = number;
             this.name = name;
             this.session = session;
+            this.privilege = privilege;
+            this.environment = environment;
         }
     }
 
@@ -49,8 +58,12 @@ public final class SessionRegistry<T> {
     private int nextNumber = 1;
 
     public void create(String id, @Nullable String name, T session) {
+        create(id, name, session, Privilege.APPLICATION, Environment.USERLAND);
+    }
+
+    public void create(String id, @Nullable String name, T session, Privilege privilege, Environment environment) {
         if (indexOf(id) >= 0) throw new IllegalArgumentException("Duplicate session ID");
-        entries.add(new Entry<>(id, nextNumber++, name, session));
+        entries.add(new Entry<>(id, nextNumber++, name, session, privilege, environment));
         activeId = id;
     }
 
@@ -69,6 +82,24 @@ public final class SessionRegistry<T> {
     @Nullable
     public T active() {
         return get(activeId);
+    }
+
+    @Nullable
+    public T active(Environment environment) {
+        int index = indexOf(activeId);
+        if (index < 0) return null;
+        Entry<T> entry = entries.get(index);
+        return entry.environment == environment ? entry.session : null;
+    }
+
+    public boolean requestsRoot(String id) {
+        int index = indexOf(id);
+        return index >= 0 && entries.get(index).privilege == Privilege.AUTHORIZED_PROVIDER;
+    }
+
+    public boolean isStarting(String id) {
+        int index = indexOf(id);
+        return index >= 0 && entries.get(index).state == State.CREATED;
     }
 
     public boolean select(String id) {

@@ -1,38 +1,54 @@
 package com.termux.app;
 
+import com.termux.app.SessionLaunchRequests.Profile;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class SessionLaunchRequestsTest {
     @Test
     public void regularLaunchCreatesAtMostOneSessionAndNeverDuplicatesOnABind() {
         SessionLaunchRequests launch = new SessionLaunchRequests(true, null);
-        assertEquals(Boolean.FALSE, launch.next(false));
-        assertEquals(Boolean.FALSE, launch.next(false));
-        launch.consume();
-        assertNull(launch.next(false));
+        assertNull(launch.poll(false, false));
+        assertTrue(launch.needsBootstrap());
+        assertEquals(Profile.USERLAND, Profile.from(launch.poll(false, true)));
+        assertNull(launch.poll(false, true));
 
         SessionLaunchRequests recreated = new SessionLaunchRequests(launch.hasInitial(), launch.savedRequests());
-        assertNull(recreated.next(false));
-        assertNull(new SessionLaunchRequests(true, null).next(true));
+        assertNull(recreated.poll(false, true));
+        assertNull(new SessionLaunchRequests(true, null).poll(true, true));
     }
 
     @Test
-    public void preservesEachPendingShortcutAcrossRecreation() {
+    public void bootstrapIndependentRequestsBypassBlockedUserlandInOrder() {
         SessionLaunchRequests launch = new SessionLaunchRequests(false, null);
-        launch.add(true);
-        launch.add(false);
-        launch.add(true);
-        assertEquals(Boolean.TRUE, launch.next(true));
-        launch.consume();
+        launch.add(Profile.USERLAND);
+        launch.add(Profile.ANDROID);
+        launch.add(Profile.USERLAND);
+        launch.add(Profile.FAILSAFE);
+        assertEquals(Profile.ANDROID, Profile.from(launch.poll(false, false)));
 
         SessionLaunchRequests recreated = new SessionLaunchRequests(launch.hasInitial(), launch.savedRequests());
-        assertEquals(Boolean.FALSE, recreated.next(true));
-        recreated.consume();
-        assertEquals(Boolean.TRUE, recreated.next(true));
-        recreated.consume();
-        assertNull(recreated.next(true));
+        assertEquals(Profile.FAILSAFE, Profile.from(recreated.poll(true, false)));
+        assertNull(recreated.poll(true, false));
+        assertEquals(Profile.USERLAND, Profile.from(recreated.poll(true, true)));
+        assertEquals(Profile.USERLAND, Profile.from(recreated.poll(true, true)));
+        assertNull(recreated.poll(true, true));
+    }
+
+    @Test
+    public void bootstrapFailureAndCancellationDiscardOnlyTheirPendingRequests() {
+        SessionLaunchRequests launch = new SessionLaunchRequests(true, null);
+        launch.add(Profile.USERLAND);
+        launch.add(Profile.ANDROID);
+        launch.bootstrapFailed();
+        assertFalse(launch.needsBootstrap());
+        assertEquals(Profile.ANDROID, Profile.from(launch.poll(false, false)));
+        launch.add(Profile.FAILSAFE);
+        launch.clear();
+        assertNull(launch.poll(false, true));
     }
 }

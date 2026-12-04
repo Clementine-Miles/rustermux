@@ -67,10 +67,56 @@ public class CommandPreparationTest {
     }
 
     @Test
+    public void rejectsInvalidInterpreterDirectivesWithoutInvokingAShell() throws IOException {
+        Path script = temp.newFile("bad-shebang").toPath();
+        Path legacy = Path.of("/termux/bin");
+        for (String directive : List.of("#!   \n", "#!/bin/" + "x".repeat(256), "#!/bin/sh\0ignored")) {
+            Files.write(script, directive.getBytes(StandardCharsets.UTF_8));
+            assertThrows(IOException.class, () -> CommandPreparation.prepareArguments(script, List.of(), legacy));
+        }
+        Files.write(script, "echo test\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of(script.toString()), CommandPreparation.prepareArguments(script, List.of(), legacy));
+    }
+
+    @Test
+    public void nativeProfileRetainsRuntimePathsAndDiscardsApplicationOverrides() {
+        Map<String, String> nativeEnvironment = CommandPreparation.androidEnvironment(Map.of(
+            "ANDROID_ART_ROOT", "/apex/com.android.art", "BOOTCLASSPATH", "/apex/javalib/core.jar",
+            "PATH", ":/app/bin", "HOME", "/some/home", "TMPDIR", "/data/local/tmp",
+            "PREFIX", "/app/usr", "ENV", "/app/startup", "LD_PRELOAD", "/app/lib.so",
+            "BASH_ENV", "/app/bashrc", "TERMUX_VERSION", "1"));
+        assertEquals("/apex/com.android.art", nativeEnvironment.get("ANDROID_ART_ROOT"));
+        assertEquals("/apex/javalib/core.jar", nativeEnvironment.get("BOOTCLASSPATH"));
+        for (String excluded : List.of("HOME", "TMPDIR", "PREFIX", "ENV", "LD_PRELOAD", "BASH_ENV", "TERMUX_VERSION"))
+            assertFalse(nativeEnvironment.containsKey(excluded));
+        for (String directory : nativeEnvironment.get("PATH").split(":", -1))
+            assertEquals('/', directory.charAt(0));
+    }
+
+    @Test
+    public void keepsArgvZeroSeparateFromTheExecutable() {
+        CommandPreparation.Prepared launch = new CommandPreparation.Prepared(Path.of("/"), List.of("/path/sh", ""), Map.of(), "-sh");
+        assertEquals("/path/sh", launch.executable());
+        assertEquals(List.of("-sh", ""), List.of(launch.terminalArguments()));
+        assertEquals(List.of("/path/sh", ""), launch.command());
+    }
+
+    @Test
+    public void privilegedAndRecoveryLaunchesRejectInjectedArguments() {
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionRequest(ExecutionRequest.Interaction.PROCESS,
+            ExecutionRequest.Environment.ANDROID, ExecutionRequest.Privilege.AUTHORIZED_PROVIDER,
+            ExecutionRequest.Recovery.NORMAL, null, null, null, Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionRequest(ExecutionRequest.Interaction.PTY,
+            ExecutionRequest.Environment.ANDROID, ExecutionRequest.Privilege.APPLICATION,
+            ExecutionRequest.Recovery.FAILSAFE, null, new String[]{"-c", "id"}, null, Map.of()));
+    }
+
+    @Test
     public void requestCopiesInputsAndEnvironmentFileEscapesShellExpansion() {
         String[] arguments = {"original"};
         Map<String, String> variables = new HashMap<>(Map.of("VAR", "$HOME`cmd`\\\""));
-        ExecutionRequest request = new ExecutionRequest(ExecutionRequest.Mode.BACKGROUND,
+        ExecutionRequest request = new ExecutionRequest(ExecutionRequest.Interaction.PROCESS,
+            ExecutionRequest.Environment.USERLAND, ExecutionRequest.Privilege.APPLICATION, ExecutionRequest.Recovery.NORMAL,
             "tool", arguments, null, variables);
         arguments[0] = "mutated";
         variables.put("VAR", "changed");

@@ -1,17 +1,14 @@
 package com.termux.app;
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.os.Environment;
-import android.view.WindowManager;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.termux.R;
 import com.termux.shared.diagnostics.DiagnosticText;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.file.TermuxFileUtils;
-import com.termux.shared.interact.MessageDialogUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.errors.Error;
 import com.termux.shared.android.PackageUtils;
@@ -28,7 +25,10 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.function.Consumer;
 import java.util.Map;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
@@ -41,88 +41,50 @@ final class TermuxInstaller {
     private static final String LOG_TAG = "TermuxInstaller";
     private static final Object BOOTSTRAP_LOCK = new Object();
 
-    /** Performs bootstrap setup if necessary. */
-    static void setupBootstrapIfNeeded(final Activity activity, final Runnable whenDone) {
-        String bootstrapErrorMessage;
-        Error filesDirectoryAccessibleError;
+    // Accessed on the main thread. The worker retains only the application context.
+    private static final List<Consumer<Boolean>> bootstrapWaiters = new ArrayList<>();
 
-        // This will also call Context.getFilesDir(), which should ensure that termux files directory
-        // is created if it does not already exist
-        filesDirectoryAccessibleError = TermuxFileUtils.isTermuxFilesDirectoryAccessible(activity, true, true);
-        boolean isFilesDirectoryAccessible = filesDirectoryAccessibleError == null;
-
-        // Termux can only be run as the primary user (device owner) since only that
-        // account has the expected file system paths. Verify that:
-        if (!PackageUtils.isCurrentUserThePrimaryUser(activity)) {
-            bootstrapErrorMessage = activity.getString(R.string.bootstrap_error_not_primary_user_message,
-                TERMUX_PREFIX_DIR_PATH);
-            Logger.logError(LOG_TAG, bootstrapErrorMessage);
-            reportBootstrapFailure(activity, bootstrapErrorMessage, null);
-            MessageDialogUtils.exitAppWithErrorMessage(activity,
-                activity.getString(R.string.bootstrap_error_title),
-                bootstrapErrorMessage);
-            return;
-        }
-
-        if (!isFilesDirectoryAccessible) {
-            bootstrapErrorMessage = DiagnosticText.sanitize(filesDirectoryAccessibleError.getMessage());
-            //noinspection SdCardPath
-            if (PackageUtils.isAppInstalledOnExternalStorage(activity) &&
-                !TermuxConstants.TERMUX_FILES_DIR_PATH.equals(activity.getFilesDir().getAbsolutePath().replaceAll("^/data/user/0/", "/data/data/"))) {
-                bootstrapErrorMessage += "\n\n" + activity.getString(R.string.bootstrap_error_installed_on_portable_sd,
-                    TERMUX_PREFIX_DIR_PATH);
-            }
-
-            Logger.logError(LOG_TAG, bootstrapErrorMessage);
-            reportBootstrapFailure(activity, bootstrapErrorMessage, filesDirectoryAccessibleError.getCause());
-            MessageDialogUtils.showMessage(activity,
-                activity.getString(R.string.bootstrap_error_title),
-                bootstrapErrorMessage, null);
-            return;
-        }
-
-        try {
-            BootstrapInstallation.State state = BootstrapInstallation.inspect(TERMUX_PREFIX_DIR.toPath());
-            if (state == BootstrapInstallation.State.INITIALIZED) {
-                finishBootstrap(activity, whenDone);
-                return;
-            }
-            if (state == BootstrapInstallation.State.DAMAGED) {
-                throw new BootstrapInstallation.DamagedPrefixException(TERMUX_PREFIX_DIR.toPath());
-            }
-        } catch (IOException e) {
-            showBootstrapErrorDialog(activity, whenDone, e);
-            return;
-        }
-
-        ProgressDialog progress = ProgressDialog.show(activity, null,
-            activity.getString(R.string.bootstrap_installer_body), true, false);
+    static void setupBootstrapIfNeeded(Context context, Consumer<Boolean> whenDone) {
+        bootstrapWaiters.add(whenDone);
+        if (bootstrapWaiters.size() != 1) return;
+        Context app = context.getApplicationContext();
+        Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
+            boolean ready = false;
             try {
+                if (!PackageUtils.isCurrentUserThePrimaryUser(app)) {
+                    throw new IOException(app.getString(R.string.bootstrap_error_not_primary_user_message,
+                        TERMUX_PREFIX_DIR_PATH));
+                }
+                Error access = TermuxFileUtils.isTermuxFilesDirectoryAccessible(app, true, true);
+                if (access != null) throw new IOException(access.getMessage(), access.getCause());
                 synchronized (BOOTSTRAP_LOCK) {
-                    if (BootstrapInstallation.inspect(TERMUX_PREFIX_DIR.toPath()) != BootstrapInstallation.State.INITIALIZED) {
-                        Logger.logInfo(LOG_TAG, "Installing " + TermuxConstants.TERMUX_APP_NAME + " bootstrap packages.");
+                    BootstrapInstallation.State state = BootstrapInstallation.inspect(TERMUX_PREFIX_DIR.toPath());
+                    if (state == BootstrapInstallation.State.DAMAGED)
+                        throw new BootstrapInstallation.DamagedPrefixException(TERMUX_PREFIX_DIR.toPath());
+                    if (state != BootstrapInstallation.State.INITIALIZED) {
                         BootstrapInstallation.install(TERMUX_PREFIX_DIR.toPath(), TERMUX_STAGING_PREFIX_DIR.toPath(),
                             loadZipBytes());
-                        TermuxShellEnvironment.writeEnvironmentToFile(activity);
-                        Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully.");
+                        TermuxShellEnvironment.writeEnvironmentToFile(app);
                     }
                 }
-                activity.runOnUiThread(() -> finishBootstrap(activity, whenDone));
-            } catch (IOException | SecurityException | UnsatisfiedLinkError e) {
-                showBootstrapErrorDialog(activity, whenDone, e);
+                installDefaultMotd(app);
+                ready = true;
+            } catch (IOException | RuntimeException | UnsatisfiedLinkError error) {
+                String details = error instanceof BootstrapInstallation.DamagedPrefixException
+                    ? app.getString(R.string.bootstrap_prefix_damaged, TERMUX_PREFIX_DIR_PATH)
+                    : DiagnosticText.sanitize(error.getMessage());
+                Logger.logErrorAndShowToast(app, LOG_TAG, details);
+                TermuxCrashUtils.showFailure(app, app.getString(R.string.bootstrap_error_title), details, error);
             } finally {
-                activity.runOnUiThread(() -> {
-                    if (!activity.isDestroyed()) progress.dismiss();
+                boolean result = ready;
+                main.post(() -> {
+                    List<Consumer<Boolean>> callbacks = List.copyOf(bootstrapWaiters);
+                    bootstrapWaiters.clear();
+                    for (Consumer<Boolean> callback : callbacks) callback.accept(result);
                 });
             }
         }, "Termux-bootstrap").start();
-    }
-
-    private static void finishBootstrap(Activity activity, Runnable whenDone) {
-        if (activity.isDestroyed()) return;
-        installDefaultMotd(activity);
-        whenDone.run();
     }
 
     /** Set the stock greeting once through the login script's supported customization path. */
@@ -156,39 +118,6 @@ final class TermuxInstaller {
         } catch (IOException e) {
             Logger.logError(LOG_TAG, "Could not set the default shell greeting: " + e);
         }
-    }
-
-    private static void showBootstrapErrorDialog(Activity activity, Runnable whenDone, Throwable error) {
-        String reason = DiagnosticText.sanitize(error.getMessage());
-        String details = error instanceof BootstrapInstallation.DamagedPrefixException
-            ? activity.getString(R.string.bootstrap_prefix_damaged, TERMUX_PREFIX_DIR_PATH)
-            : activity.getString(R.string.bootstrap_error_body) + (reason.isEmpty() ? "" : "\n\n" + reason);
-        Logger.logError(LOG_TAG, details);
-
-        // Send a notification with the exception so that the user knows why bootstrap setup failed
-        reportBootstrapFailure(activity, details, error);
-
-        activity.runOnUiThread(() -> {
-            if (activity.isFinishing() || activity.isDestroyed()) return;
-            try {
-                new AlertDialog.Builder(activity).setTitle(R.string.bootstrap_error_title).setMessage(details)
-                    .setCancelable(false)
-                    .setNegativeButton(R.string.bootstrap_error_abort, (dialog, which) -> {
-                        dialog.dismiss();
-                        activity.finish();
-                    })
-                    .setPositiveButton(R.string.bootstrap_error_try_again, (dialog, which) -> {
-                        dialog.dismiss();
-                        TermuxInstaller.setupBootstrapIfNeeded(activity, whenDone);
-                    }).show();
-            } catch (WindowManager.BadTokenException e1) {
-                // Activity already dismissed - ignore.
-            }
-        });
-    }
-
-    private static void reportBootstrapFailure(Activity activity, String summary, Throwable cause) {
-        TermuxCrashUtils.showFailure(activity, activity.getString(R.string.bootstrap_error_title), summary, cause);
     }
 
     static void setupStorageSymlinks(final Context context) {

@@ -6,7 +6,6 @@ import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
@@ -21,6 +20,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.zip.CRC32;
@@ -30,6 +30,10 @@ import java.util.zip.ZipFile;
 
 /** Detects the APT bootstrap and publishes a fully extracted prefix in one rename. */
 final class BootstrapInstallation {
+
+    private static final long MAX_EXPANDED_BYTES = 512L * 1024 * 1024;
+    private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
+    private static final int MAX_ENTRIES = 50_000;
 
     enum State { MISSING, EMPTY, INITIALIZED, DAMAGED }
 
@@ -48,8 +52,8 @@ final class BootstrapInstallation {
         } catch (NoSuchFileException e) {
             return State.MISSING;
         }
-        if (isInitialized(prefix)) return State.INITIALIZED;
         if (!attributes.isDirectory()) return State.DAMAGED;
+        if (isInitialized(prefix)) return State.INITIALIZED;
 
         try {
             visitScaffolding(prefix, false);
@@ -97,7 +101,7 @@ final class BootstrapInstallation {
                 if (state == State.EMPTY) visitScaffolding(prefix, true);
                 Files.move(staging, prefix, StandardCopyOption.ATOMIC_MOVE);
             }
-        } catch (IOException failure) {
+        } catch (IOException | RuntimeException failure) {
             try {
                 RecursiveFileDelete.deleteDirectoryIfPresent(staging);
             } catch (IOException cleanupFailure) {
@@ -146,14 +150,20 @@ final class BootstrapInstallation {
             try (ZipFile zip = new ZipFile(zipPath.toFile())) {
                 checkAvailableSpace(zip, Files.getFileStore(staging).getUsableSpace());
                 Map<Path, Path> links = new LinkedHashMap<>();
+                HashSet<Path> destinations = new HashSet<>();
                 boolean manifestFound = false;
                 for (Enumeration<? extends ZipEntry> entries = zip.entries(); entries.hasMoreElements(); ) {
                     ZipEntry entry = entries.nextElement();
                     if (entry.getName().equals("SYMLINKS.txt")) {
-                        if (manifestFound || entry.isDirectory()) throw new IOException("Invalid bootstrap symlink manifest");
+                        if (manifestFound || entry.isDirectory() || entry.getSize() > MAX_MANIFEST_BYTES)
+                            throw new IOException("Invalid bootstrap symlink manifest");
                         manifestFound = true;
-                        try (CheckedInputStream input = new CheckedInputStream(zip.getInputStream(entry), new CRC32());
-                             BufferedReader manifest = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()))) {
+                        try (CheckedInputStream input = new CheckedInputStream(zip.getInputStream(entry), new CRC32())) {
+                            byte[] data = input.readNBytes((int) entry.getSize() + 1);
+                            if (data.length != entry.getSize()) throw new IOException("Invalid bootstrap symlink manifest size");
+                            verifyEntry(entry, input);
+                            String source = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(data)).toString();
+                            BufferedReader manifest = new BufferedReader(new java.io.StringReader(source));
                             String line;
                             while ((line = manifest.readLine()) != null) {
                                 String[] pair = line.split("←", -1);
@@ -164,10 +174,11 @@ final class BootstrapInstallation {
                                     throw new IOException("Duplicate bootstrap symlink: " + pair[1]);
                                 }
                             }
-                            verifyEntry(entry, input);
                         }
                     } else {
-                        extractEntry(zip, entry, resolveEntry(staging, entry.getName()));
+                        Path destination = resolveEntry(staging, entry.getName());
+                        if (!destinations.add(destination)) throw new IOException("Duplicate bootstrap archive destination");
+                        extractEntry(zip, entry, destination);
                     }
                 }
                 if (!manifestFound || links.isEmpty()) throw new IOException("Bootstrap archive has no symlink manifest");
@@ -183,6 +194,8 @@ final class BootstrapInstallation {
     }
 
     static void checkAvailableSpace(ZipFile zip, long available) throws IOException {
+        if (zip.size() > MAX_ENTRIES) throw new IOException("The bootstrap archive has too many entries");
+        available = Math.min(available, MAX_EXPANDED_BYTES);
         for (Enumeration<? extends ZipEntry> entries = zip.entries(); entries.hasMoreElements(); ) {
             ZipEntry entry = entries.nextElement();
             long size = entry.getSize();
@@ -200,7 +213,15 @@ final class BootstrapInstallation {
         Files.createDirectories(destination.getParent());
         try (CheckedInputStream input = new CheckedInputStream(zip.getInputStream(entry), new CRC32());
              OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW)) {
-            if (input.transferTo(output) != entry.getSize()) throw new IOException("Invalid size for bootstrap entry " + entry.getName());
+            long remaining = entry.getSize();
+            byte[] buffer = new byte[8192];
+            while (remaining > 0) {
+                int count = input.read(buffer, 0, (int) Math.min(remaining, buffer.length));
+                if (count <= 0) throw new IOException("Truncated bootstrap entry " + entry.getName());
+                output.write(buffer, 0, count);
+                remaining -= count;
+            }
+            if (input.read() != -1) throw new IOException("Invalid size for bootstrap entry " + entry.getName());
             verifyEntry(entry, input);
         }
         String name = entry.getName();

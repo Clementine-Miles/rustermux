@@ -16,6 +16,7 @@ import android.util.JsonWriter;
 
 import com.termux.api.TermuxApiReceiver;
 import com.termux.api.util.ResultReturner;
+import com.termux.app.TermuxService;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -95,13 +96,11 @@ public final class SAFAPI {
                     context.startActivity(picker);
                     break;
                 case "writeDocument":
-                    writeDocument(receiver, resolver, intent, documentUri(intent, "uri", false));
+                case "readDocument":
+                    TermuxService.startSafTransfer(context, intent);
                     break;
                 case "createDocument":
                     createDocument(receiver, resolver, intent, documentUri(intent, "treeuri", true));
-                    break;
-                case "readDocument":
-                    readDocument(receiver, resolver, intent, documentUri(intent, "uri", false));
                     break;
                 case "listDirectory":
                     listDirectory(receiver, resolver, intent, documentUri(intent, "treeuri", true));
@@ -122,7 +121,7 @@ public final class SAFAPI {
                 ResultReturner.returnError(receiver, intent, exception.getMessage());
             }
         } catch (ActivityNotFoundException | SecurityException exception) {
-            ResultReturner.returnError(receiver, intent, "Android could not open the directory picker");
+            ResultReturner.returnError(receiver, intent, "Android could not start the SAF operation");
         }
     }
 
@@ -184,28 +183,41 @@ public final class SAFAPI {
         });
     }
 
-    private static void readDocument(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri uri) {
-        ResultReturner.returnData(receiver, intent, new ResultReturner.BinaryOutput() {
-            @Override
-            public void writeResult(OutputStream out) throws IOException {
-                try (InputStream input = resolver.openInputStream(uri)) {
-                    if (input == null) throw new IOException("Document provider did not open the file");
-                    FileUtils.copy(input, out);
-                }
+    /** Long transfers run under the existing foreground service without an async broadcast. */
+    public static void runTransfer(Context context, Intent intent, Runnable onFinished) {
+        try {
+            Uri uri = documentUri(intent, "uri", false);
+            ContentResolver resolver = context.getContentResolver();
+            switch (intent.getStringExtra("safmethod")) {
+                case "readDocument":
+                    ResultReturner.returnTransferData(intent, new ResultReturner.BinaryOutput() {
+                        @Override
+                        public void writeResult(OutputStream out) throws IOException {
+                            try (InputStream input = resolver.openInputStream(uri)) {
+                                if (input == null) throw new IOException("Document provider did not open the file");
+                                FileUtils.copy(input, out);
+                            }
+                        }
+                    }, onFinished);
+                    return;
+                case "writeDocument":
+                    ResultReturner.returnTransferData(intent, new ResultReturner.WithInput() {
+                        @Override
+                        public void writeResult(PrintWriter unused) throws IOException {
+                            try (OutputStream output = resolver.openOutputStream(uri, "rwt")) {
+                                if (output == null) throw new IOException("Document provider did not open the file for writing");
+                                FileUtils.copy(in, output);
+                            }
+                        }
+                    }, onFinished);
+                    return;
+                default:
+                    throw new IllegalArgumentException("Unsupported SAF transfer");
             }
-        });
-    }
-
-    private static void writeDocument(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri uri) {
-        ResultReturner.returnData(receiver, intent, new ResultReturner.WithInput() {
-            @Override
-            public void writeResult(PrintWriter unused) throws IOException {
-                try (OutputStream output = resolver.openOutputStream(uri, "rwt")) {
-                    if (output == null) throw new IOException("Document provider did not open the file for writing");
-                    FileUtils.copy(in, output);
-                }
-            }
-        });
+        } catch (IllegalArgumentException failure) {
+            // The existing transport reports binary failures through status only.
+            ResultReturner.returnTransferData(intent, out -> { throw new IOException(failure); }, onFinished);
+        }
     }
 
     private static void listDirectory(TermuxApiReceiver receiver, ContentResolver resolver, Intent intent, Uri parent) {

@@ -21,16 +21,20 @@ public final class CommandPreparation {
 
     private CommandPreparation() {}
 
-    public record Prepared(Path directory, List<String> command, Map<String, String> environment, boolean login) {
+    /** ProcessBuilder consumes command; native spawn consumes executable and an independent argv[0]. */
+    public record Prepared(Path directory, List<String> command, Map<String, String> environment, String argv0) {
         public Prepared {
             command = List.copyOf(command);
             environment = Map.copyOf(environment);
         }
 
+        public String executable() {
+            return command.get(0);
+        }
+
         public String[] terminalArguments() {
             String[] arguments = command.toArray(new String[0]);
-            String name = Path.of(arguments[0]).getFileName().toString();
-            arguments[0] = login ? "-" + name : name;
+            arguments[0] = argv0;
             return arguments;
         }
 
@@ -39,6 +43,29 @@ public final class CommandPreparation {
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .toArray(String[]::new);
         }
+    }
+
+    // Android init and derive_classpath export the system/runtime values below. Fixed
+    // executable directories avoid trusting PATH or loader and startup variables from the app.
+    private static final String ANDROID_PATH =
+        "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:" +
+            "/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin";
+    private static final List<String> ANDROID_RUNTIME_VARIABLES = List.of(
+        "ANDROID_ASSETS", "ANDROID_DATA", "ANDROID_ROOT", "ANDROID_STORAGE", "EXTERNAL_STORAGE",
+        "ANDROID_RUNTIME_ROOT", "ANDROID_ART_ROOT", "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT",
+        "BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH", "SYSTEMSERVERCLASSPATH");
+
+    static Map<String, String> androidEnvironment(Map<String, String> inherited) {
+        Map<String, String> result = new TreeMap<>();
+        for (String name : ANDROID_RUNTIME_VARIABLES) {
+            String value = inherited.get(name);
+            if (value != null) result.put(name, value);
+        }
+        result.put("PATH", ANDROID_PATH);
+        result.put("LANG", "en_US.UTF-8");
+        result.put("TERM", "xterm-256color");
+        result.put("COLORTERM", "truecolor");
+        return result;
     }
 
     static Path resolveDirectory(Path home, @Nullable String value, @Nullable Path recoveryDirectory) throws IOException {
@@ -56,6 +83,7 @@ public final class CommandPreparation {
         if (executable.isEmpty()) throw new IOException("The executable is empty");
         if (executable.indexOf('/') >= 0) {
             Path candidate = directory.resolve(executable);
+            // For an explicit path, let execve report the definitive access or format error.
             if (Files.isRegularFile(candidate)) return candidate;
         } else if (path != null) {
             for (String element : path.split(":", -1)) {
@@ -88,31 +116,27 @@ public final class CommandPreparation {
             if (!Files.isExecutable(executable)) throw failure;
             return;
         }
-        boolean elf = header.length >= 4 && header[0] == 0x7f && header[1] == 'E' &&
-            header[2] == 'L' && header[3] == 'F';
-        boolean shebang = header.length >= 2 && header[0] == '#' && header[1] == '!';
-        if (shebang) {
-            int end = 2;
-            while (end < header.length && header[end] != '\n' && header[end] != 0) end++;
-            String directive = StandardCharsets.UTF_8.newDecoder()
-                .decode(ByteBuffer.wrap(header, 2, end - 2)).toString().trim();
-            int split = 0;
-            while (split < directive.length() && directive.charAt(split) != ' ' &&
-                    directive.charAt(split) != '\t') split++;
-            String interpreter = directive.substring(0, split);
-            if (interpreter.startsWith("/bin/") || interpreter.startsWith("/usr/bin/")) {
-                command.add(interpreterDirectory.resolve(Path.of(interpreter).getFileName()).toString());
-                String option = directive.substring(split).trim();
-                if (!option.isEmpty()) command.add(option);
-            }
-        } else if (!elf && isText(header)) {
-            command.add(interpreterDirectory.resolve("sh").toString());
+        if (header.length < 2 || header[0] != '#' || header[1] != '!') return;
+        int end = 2;
+        while (end < header.length && header[end] != '\n' && header[end] != 0) end++;
+        if (end == header.length && header.length == 256)
+            throw new IOException("The interpreter directive exceeds the supported length");
+        if (end < header.length && header[end] == 0)
+            throw new IOException("The interpreter directive contains a NUL byte");
+        String directive = StandardCharsets.UTF_8.newDecoder()
+            .decode(ByteBuffer.wrap(header, 2, end - 2)).toString().trim();
+        if (directive.isEmpty()) throw new IOException("The interpreter directive is empty");
+        int split = 0;
+        while (split < directive.length() && directive.charAt(split) != ' ' &&
+                directive.charAt(split) != '\t') split++;
+        String interpreter = directive.substring(0, split);
+        int directoryLength = interpreter.startsWith("/bin/") ? 5 : interpreter.startsWith("/usr/bin/") ? 9 : 0;
+        if (directoryLength > 0 && interpreter.length() > directoryLength &&
+            interpreter.indexOf('/', directoryLength) < 0) {
+            command.add(interpreterDirectory.resolve(interpreter.substring(directoryLength)).toString());
+            String option = directive.substring(split).trim();
+            if (!option.isEmpty()) command.add(option);
         }
-    }
-
-    private static boolean isText(byte[] header) {
-        for (byte value : header) if (value == 0) return false;
-        return true;
     }
 
     static void validateInputs(List<String> arguments, Map<String, String> environment) throws IOException {

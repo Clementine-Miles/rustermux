@@ -19,6 +19,10 @@ public final class AppShell {
     }
 
     public static AppShell launch(Context context, ExecutionRequest request, Listener listener) {
+        if (request.interaction != ExecutionRequest.Interaction.PROCESS ||
+            request.privilege != ExecutionRequest.Privilege.APPLICATION) {
+            throw new IllegalArgumentException("Background execution requires an ordinary process request");
+        }
         AppShell shell = new AppShell(listener);
         Context appContext = context.getApplicationContext();
         new Thread(() -> shell.execute(appContext, request), "background-command").start();
@@ -41,7 +45,7 @@ public final class AppShell {
             environment.clear();
             environment.putAll(command.environment());
             process = builder.start();
-        } catch (IOException | SecurityException failure) {
+        } catch (IOException | RuntimeException failure) {
             notifyExit(null, failure);
             return;
         }
