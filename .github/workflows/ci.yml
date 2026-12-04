@@ -88,7 +88,9 @@ jobs:
           print(f"::error title=Release validation failed::{message}")
           PYTHON
           exit "$result"
-      - name: Test native API transport on Linux
+      - name: Test native transports on Linux
+        env:
+          RUSTERMUX_HOST_LIBRARY: ${{ github.workspace }}/build/generated/rust-host/librustermux.so
         run: python3 tools/test_api_transport.py
       - name: Verify the ARM64 Release APK
         id: verify

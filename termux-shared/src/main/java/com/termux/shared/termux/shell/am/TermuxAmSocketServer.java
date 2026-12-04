@@ -1,74 +1,61 @@
 package com.termux.shared.termux.shell.am;
 
+import android.app.Application;
 import android.content.Context;
+import android.os.Process;
 
-import androidx.annotation.NonNull;
-
-import com.termux.shared.net.socket.local.LocalSocketManager;
-import com.termux.shared.shell.am.AmSocketServerRunConfig;
+import com.termux.shared.logger.Logger;
 import com.termux.shared.shell.am.AmSocketServer;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.settings.config.ConfigKeys;
 import com.termux.shared.termux.settings.config.TermuxConfig;
 
-/**
- * A wrapper for {@link AmSocketServer} for termux-app usage.
- *
- * The static {@link #termuxAmSocketServer} variable stores the {@link LocalSocketManager} for the
- * {@link AmSocketServer}.
- *
- * It uses a filesystem socket server with the socket file at
- * {@link TermuxConstants.TERMUX_APP#TERMUX_AM_SOCKET_FILE_PATH}. It would normally only allow
- * processes belonging to the termux user and root user to connect to it. If commands are sent by the
- * root user, then the am commands executed will be run as the termux user and its permissions,
- * capabilities and selinux context instead of root.
- *
- * The `$PREFIX/bin/termux-am` client connects to the server via `$PREFIX/bin/termux-am-socket` to
- * run the am commands. It provides similar functionality to "$PREFIX/bin/am"
- * (and "/system/bin/am"), but should be faster since it does not require starting a dalvik vm for
- * every command as done by "am" via termux/TermuxAm.
- *
- * The Application starts the server unless `terminal.am-socket` is `false` in ~/.config/rustermux/config.toml.
- * Restart the app process after changing this setting.
- *
- * The current state of the server can be checked with the
- * {@code TERMUX_APP__AM_SOCKET_SERVER_ENABLED} env variable, which is exported
- * for all shell sessions and tasks.
- *
- * https://github.com/termux/termux-am-socket
- * https://github.com/termux/TermuxAm
- */
-public class TermuxAmSocketServer {
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 
-    public static final String LOG_TAG = "TermuxAmSocketServer";
+/** Application entry point for the Rust-owned Activity Manager listener. */
+public final class TermuxAmSocketServer {
+    private static final String LOG_TAG = "TermuxAmSocketServer";
+    private static final int LISTENING = 2;
+    private static final boolean NATIVE_AVAILABLE = loadNative();
 
-    public static final String TITLE = "TermuxAm";
+    private TermuxAmSocketServer() {}
 
-    /** The static instance for the {@link TermuxAmSocketServer} {@link LocalSocketManager}. */
-    private static LocalSocketManager termuxAmSocketServer;
+    private static boolean loadNative() {
+        try {
+            System.loadLibrary("rustermux");
+            nativeStatus();
+            return true;
+        } catch (LinkageError | SecurityException failure) {
+            Logger.logWarn(LOG_TAG, "Native Activity Manager transport unavailable.");
+            return false;
+        }
+    }
 
     /** Apply the process-restart-only bridge setting. */
-    public static synchronized void setupTermuxAmSocketServer(@NonNull Context context) {
-        if (termuxAmSocketServer != null || !TermuxConfig.get(context).snapshot().get(ConfigKeys.AM_SOCKET)) return;
-        AmSocketServerRunConfig runConfig = new AmSocketServerRunConfig(TITLE,
-            TermuxConstants.TERMUX_APP.TERMUX_AM_SOCKET_FILE_PATH, new TermuxAmSocketServerClient());
-        termuxAmSocketServer = AmSocketServer.start(context, runConfig);
+    public static void setupTermuxAmSocketServer(Context context) {
+        if (!NATIVE_AVAILABLE || !TermuxConfig.get(context).snapshot().get(ConfigKeys.AM_SOCKET)) return;
+        Path filesRoot = context.getFilesDir().toPath();
+        Path socketRelative = Path.of(TermuxConstants.TERMUX_FILES_DIR_PATH).relativize(
+            Path.of(TermuxConstants.TERMUX_APP.TERMUX_AM_SOCKET_FILE_PATH));
+        int result = nativeStart(bytes(filesRoot.toString()), bytes(filesRoot.resolve(socketRelative).toString()), Process.myUid(),
+            new AmSocketServer((Application) context.getApplicationContext()));
+        if (result < 0) Logger.logWarn(LOG_TAG, "Activity Manager listener startup failed (errno " + -result + ").");
     }
 
-    public static synchronized boolean isRunning() {
-        return termuxAmSocketServer != null && termuxAmSocketServer.isRunning();
+    public static boolean isRunning() {
+        return NATIVE_AVAILABLE && nativeStatus() == LISTENING;
     }
 
-    /** Enhanced implementation for {@link AmSocketServer.AmSocketServerClient} for {@link TermuxAmSocketServer}. */
-    public static class TermuxAmSocketServerClient extends AmSocketServer.AmSocketServerClient {
-
-        public static final String LOG_TAG = "TermuxAmSocketServerClient";
-
-        @Override
-        protected String getLogTag() {
-            return LOG_TAG;
-        }
-
+    public static int stop() {
+        return NATIVE_AVAILABLE ? nativeStop() : 0;
     }
 
+    private static byte[] bytes(String path) {
+        return path.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static native int nativeStart(byte[] filesRoot, byte[] socketPath, int appUid, Object dispatcher);
+    private static native int nativeStatus();
+    private static native int nativeStop();
 }

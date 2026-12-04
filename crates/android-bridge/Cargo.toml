@@ -11,4 +11,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 config-core = { path = "../config-core" }
+ipc-core = { path = "../ipc-core" }
 jni = "0.21.1"
+rustix = "=1.1.4"

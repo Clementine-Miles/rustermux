@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host regression test for the real native CLI with an Activity Manager fixture."""
+"""Linux regression tests for the API CLI, Rust IPC bridge, and native PTY."""
 
 import os
 import shutil
@@ -9,8 +9,8 @@ import sys
 import tempfile
 import unittest
 
-SOURCE = (Path(__file__).resolve().parent.parent
-          / "app/src/main/cpp/termux-api/termux-api.c")
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "app/src/main/cpp/termux-api/termux-api.c"
 AM = """
 import os
 import socket
@@ -42,79 +42,116 @@ with endpoint('status') as stream:
 """
 
 
-JNI_PROBE = """
-package com.termux.shared.net.socket.local;
+IPC_PROBE = r"""
+package com.termux.shared.termux.shell.am;
 
+import java.io.ByteArrayOutputStream;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
-public class LocalSocketManager {
-    static native int createServerSocket(byte[] path, int backlog);
-    static native boolean isStaleFilesystemSocket(byte[] path);
-    static native int closeSocket(int fd);
-    static native int accept(int fd);
-    static native int read(int fd, byte[] data);
-    static native int send(int fd, byte[] data);
-    static native int setTimeouts(int fd, int millis);
-    static native int readPeerCredentials(int fd, int[] credentials);
+public final class TermuxAmSocketServer {
+    private static native int nativeStart(byte[] filesRoot, byte[] socketPath, int appUid, Object dispatcher);
+    private static native int nativeStatus();
+    private static native int nativeStop();
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
 
     private static void check(boolean pass, String message) {
         if (!pass) throw new AssertionError(message);
     }
 
+    public static final class Dispatcher {
+        final int appUid;
+        final AtomicInteger calls = new AtomicInteger();
+
+        Dispatcher(int appUid) {
+            this.appUid = appUid;
+        }
+
+        public byte[][] dispatch(byte[] request, int peerUid, long requestId) {
+            check(peerUid == appUid, "JNI callback receives authenticated peer UID");
+            check(requestId > 0, "JNI callback receives request ID");
+            calls.incrementAndGet();
+            return new byte[][] { ByteBuffer.allocate(4).putInt(7).array(), request, bytes("érr") };
+        }
+    }
+
+    private static byte[] request(Path path, boolean eof, byte[]... parts) throws Exception {
+        try (var peer = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+            peer.connect(UnixDomainSocketAddress.of(path));
+            for (byte[] part : parts) {
+                ByteBuffer input = ByteBuffer.wrap(part);
+                while (input.hasRemaining()) peer.write(input);
+            }
+            if (eof) peer.shutdownOutput();
+            var response = new ByteArrayOutputStream();
+            ByteBuffer buffer = ByteBuffer.allocate(128);
+            for (int count; (count = peer.read(buffer)) != -1;) {
+                response.write(buffer.array(), 0, count);
+                check(response.size() <= 4096, "unexpected unbounded reply in fixture");
+                buffer.clear();
+            }
+            return response.toByteArray();
+        }
+    }
+
+    private static void awaitStatus(int expected) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        int actual;
+        while ((actual = nativeStatus()) != expected && System.nanoTime() - deadline < 0) {
+            Thread.sleep(5);
+        }
+        check(actual == expected, "expected native status " + expected + ", got " + actual);
+    }
+
     public static void main(String[] args) throws Exception {
         System.load(args[0]);
-        byte[] path = args[1].getBytes(StandardCharsets.UTF_8);
-        int server = createServerSocket(path, 8);
-        check(server >= 0, "bind");
+        Path filesRoot = Files.createDirectory(Path.of(args[1], "files"),
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Path path = filesRoot.resolve("am.sock");
+        var dispatcher = new Dispatcher(Integer.parseInt(args[2]));
+        check(nativeStatus() == 0, "initial bridge status");
+        check(nativeStart(bytes(filesRoot.toString()), bytes(path.toString()), dispatcher.appUid, dispatcher) == 0,
+            "start Rust listener");
         try {
-            check(createServerSocket(new byte[108], 8) < 0, "reject overlong address");
-            check(createServerSocket(path, 0) < 0, "reject invalid backlog");
-            check(createServerSocket(path, 8) < 0, "leave existing listener bound");
-            check(!isStaleFilesystemSocket(path), "do not unlink live socket");
-            int probe = accept(server);
-            check(probe >= 0 && closeSocket(probe) == 0, "close liveness probe");
-
-            try (var peer = SocketChannel.open(StandardProtocolFamily.UNIX)) {
-                peer.connect(UnixDomainSocketAddress.of(args[1]));
-                int client = accept(server);
-                check(client >= 0, "accept");
-                try {
-                    int[] credentials = new int[3];
-                    check(readPeerCredentials(client, credentials) == 0 &&
-                        credentials[0] == ProcessHandle.current().pid(), "SO_PEERCRED");
-                    check(setTimeouts(client, -1) < 0 && setTimeouts(client, 1000) == 0, "timeouts");
-                    byte[] bytes = {0, 1, (byte) 0xff};
-                    ByteBuffer request = ByteBuffer.wrap(bytes);
-                    while (request.hasRemaining()) peer.write(request);
-                    byte[] received = new byte[3];
-                    int offset = 0;
-                    while (offset < received.length) {
-                        byte[] chunk = new byte[received.length - offset];
-                        int count = read(client, chunk);
-                        check(count > 0, "read");
-                        System.arraycopy(chunk, 0, received, offset, count);
-                        offset += count;
-                    }
-                    check(Arrays.equals(bytes, received), "request byte boundaries");
-                    check(send(client, bytes) == 0, "send");
-                    ByteBuffer reply = ByteBuffer.allocate(bytes.length);
-                    while (reply.hasRemaining()) check(peer.read(reply) > 0, "read reply");
-                    check(Arrays.equals(bytes, reply.array()), "reply byte boundaries");
-                    peer.shutdownOutput();
-                    check(read(client, received) == 0, "EOF");
-                } finally {
-                    closeSocket(client);
-                }
-            }
+            awaitStatus(2);
+            byte[] text = bytes("broadcast --es label '雪'");
+            // Deliberately split the UTF-8 character across writes.
+            int split = text.length - 2;
+            check(Arrays.equals(bytes("7\0broadcast --es label '雪'\0érr"),
+                request(path, false, Arrays.copyOfRange(text, 0, split), Arrays.copyOfRange(text, split, text.length),
+                    new byte[] { 0, (byte) 0xff })), "legacy NUL framing preserves dispatch bytes");
+            check(Arrays.equals(bytes("7\0help\0érr"), request(path, true, bytes("help"))),
+                "legacy EOF framing");
+            check(Arrays.equals(bytes("1\0\0Input length = 1"), request(path, true, new byte[] { (byte) 0xff })),
+                "malformed UTF-8 is rejected before dispatch");
+            check(dispatcher.calls.get() == 2, "one Java callback for each valid request");
         } finally {
-            closeSocket(server);
+            check(nativeStop() == 0, "stop Rust listener");
         }
-        check(isStaleFilesystemSocket(path), "recognize refused stale socket");
+        awaitStatus(0);
+        check(!Files.exists(path), "owned socket removed on stop");
+        check(nativeStart(bytes(filesRoot.toString()), bytes(path.toString()), dispatcher.appUid, dispatcher) == 0,
+            "restart Rust listener at the same path");
+        try {
+            awaitStatus(2);
+            check(Arrays.equals(bytes("7\0help\0érr"), request(path, true, bytes("help"))),
+                "restart accepts requests");
+        } finally {
+            check(nativeStop() == 0, "stop restarted listener");
+        }
+        awaitStatus(0);
     }
 }
 """
@@ -292,35 +329,48 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"forwarding stdin", result.stderr)
 
-
-    def run_jni_probe(self, class_name, fixture_text, relative_source, compiler, standard):
+    def java_compiler(self):
         javac = shutil.which("javac")
         if os.getenv("JAVA_HOME"):
             javac = Path(os.environ["JAVA_HOME"]) / "bin/javac"
         self.assertIsNotNone(javac, "JNI transport tests require a JDK")
-        javac = Path(javac).resolve()
+        return Path(javac).resolve()
+
+    def run_java_probe(self, class_name, fixture_text, library, *arguments):
+        javac = self.java_compiler()
         java = javac.with_name("java")
-        include = javac.parents[1] / "include"
-        source = SOURCE.parents[5] / relative_source
         directory = Path(self.directory.name)
-        short_name = class_name.rsplit(".", 1)[1]
-        library = directory / f"lib{short_name}.so"
-        subprocess.run([compiler, standard, "-Wall", "-Wextra", "-Werror",
-                        "-fPIC", "-shared", "-I", str(include), "-I", str(include / "linux"),
-                        str(source), "-o", str(library)], check=True)
-        fixture = directory / f"{short_name}.java"
+        fixture = directory / f"{class_name.rsplit('.', 1)[1]}.java"
         fixture.write_text(fixture_text, encoding="utf-8")
         subprocess.run([str(javac), "-d", str(directory), str(fixture)], check=True)
-        subprocess.run([str(java), "--enable-native-access=ALL-UNNAMED", "-cp", str(directory), class_name,
-                        str(library), str(directory / "am.sock")], check=True, timeout=10)
+        subprocess.run([str(java), "--enable-native-access=ALL-UNNAMED", "-Xcheck:jni",
+                        "-cp", str(directory), class_name, str(library), *arguments],
+                       check=True, timeout=15)
 
-    def test_local_socket_jni_errno_and_descriptor_contract(self):
-        self.run_jni_probe("com.termux.shared.net.socket.local.LocalSocketManager", JNI_PROBE,
-                           "termux-shared/src/main/cpp/local-socket.cpp", os.getenv("CXX", "c++"), "-std=c++17")
+    def test_rust_ipc_jni_dispatch_and_restart(self):
+        if supplied_library := os.getenv("RUSTERMUX_HOST_LIBRARY"):
+            library = Path(supplied_library).resolve()
+        else:
+            cargo = shutil.which("cargo")
+            self.assertIsNotNone(cargo, "The Rust JNI transport test requires Cargo")
+            target = ROOT / "target"
+            subprocess.run([cargo, "build", "--locked", "--release", "-p", "android-bridge"],
+                           cwd=ROOT, env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+                           check=True, timeout=180)
+            library = target / "release/librustermux.so"
+        self.assertTrue(library.is_file(), f"Missing host Rust JNI library: {library}")
+        self.run_java_probe("com.termux.shared.termux.shell.am.TermuxAmSocketServer",
+                            IPC_PROBE, library, self.directory.name, str(os.getuid()))
 
     def test_pty_jni_spawn_and_reap_contract(self):
-        self.run_jni_probe("com.termux.process.JNI", PTY_PROBE,
-                           "process-core/src/main/jni/termux.c", os.getenv("CC", "cc"), "-std=c11")
+        include = self.java_compiler().parents[1] / "include"
+        directory = Path(self.directory.name)
+        source = ROOT / "process-core/src/main/jni/termux.c"
+        library = directory / "libtermux.so"
+        subprocess.run([os.getenv("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-fPIC", "-shared", "-I", str(include), "-I", str(include / "linux"),
+                        str(source), "-o", str(library)], check=True)
+        self.run_java_probe("com.termux.process.JNI", PTY_PROBE, library, str(directory / "am.sock"))
 
 
 if __name__ == "__main__":

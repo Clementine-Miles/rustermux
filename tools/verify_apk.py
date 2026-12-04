@@ -33,23 +33,21 @@ PF_X = 1
 MIN_LOAD_ALIGNMENT = 16384
 API_EXECUTABLE = "libtermux-api-client.so"
 EXPECTED_LIBRARIES = {
-    "liblocal-socket.so",
     "librustermux.so",
     "libtermux.so",
     API_EXECUTABLE,
     "libtermux-bootstrap.so",
 }
 JNI_EXPORTS = {
-    "librustermux.so": {"Java_com_termux_shared_termux_settings_config_NativeConfig_invoke"},
+    "librustermux.so": {
+        "Java_com_termux_shared_termux_settings_config_NativeConfig_invoke",
+        "Java_com_termux_shared_termux_shell_am_TermuxAmSocketServer_nativeStart",
+        "Java_com_termux_shared_termux_shell_am_TermuxAmSocketServer_nativeStatus",
+        "Java_com_termux_shared_termux_shell_am_TermuxAmSocketServer_nativeStop",
+    },
     "libtermux.so": {
         "Java_com_termux_process_JNI_" + name for name in (
             "spawn", "spawnWithoutTerminal", "closeMaster", "setPtyWindowSize", "observeExit", "reap", "signal",
-        )
-    },
-    "liblocal-socket.so": {
-        "Java_com_termux_shared_net_socket_local_LocalSocketManager_" + name for name in (
-            "createServerSocket", "isStaleFilesystemSocket", "accept", "read", "send", "setTimeouts",
-            "readPeerCredentials", "shutdownSocket", "closeSocket",
         )
     },
     "libtermux-bootstrap.so": {"Java_com_termux_app_TermuxInstaller_getZip"},

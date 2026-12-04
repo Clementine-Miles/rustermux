@@ -1,0 +1,13 @@
+[package]
+name = "ipc-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rustix = { version = "=1.1.4", features = ["fs", "net"] }
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+rustix = { version = "=1.1.4", features = ["process"] }
