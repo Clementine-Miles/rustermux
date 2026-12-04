@@ -1,7 +1,5 @@
 package com.termux.shared.termux.settings.config;
 
-import com.termux.terminal.TerminalColors;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -188,9 +186,28 @@ final class LegacySettings {
     }
 
     private static String color(String value) {
-        int color = TerminalColors.parse(value);
-        if (color == 0) throw new IllegalArgumentException("Invalid color.");
-        return String.format(Locale.ROOT, "#%06x", color & 0xffffff);
+        // Convert the legacy X11 property formats to the configuration schema's #rrggbb.
+        String[] channels;
+        if (value.startsWith("#") && value.length() >= 4 && value.length() <= 13 && value.length() % 3 == 1) {
+            int digits = (value.length() - 1) / 3;
+            channels = new String[]{value.substring(1, 1 + digits), value.substring(1 + digits, 1 + 2 * digits),
+                value.substring(1 + 2 * digits)};
+        } else if (value.startsWith("rgb:")) {
+            channels = value.substring(4).split("/", -1);
+        } else {
+            throw new IllegalArgumentException("Invalid color.");
+        }
+        if (channels.length != 3) throw new IllegalArgumentException("Invalid color.");
+        int rgb = 0;
+        for (String channel : channels) {
+            if (!channel.matches("[0-9a-fA-F]{1,4}") || channel.length() != channels[0].length()) {
+                throw new IllegalArgumentException("Invalid color.");
+            }
+            int maximum = (1 << (channel.length() * 4)) - 1;
+            int intensity = Integer.parseInt(channel, 16);
+            rgb = (rgb << 8) | (intensity * 255 / maximum);
+        }
+        return String.format(Locale.ROOT, "#%06x", rgb);
     }
 
     private static Object parseExtraKeys(String value) {

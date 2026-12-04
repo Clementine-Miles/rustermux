@@ -15,7 +15,6 @@ import android.widget.Toast;
 import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.shared.interact.ShareUtils;
-import com.termux.shared.shell.ShellUtils;
 import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.logger.Logger;
@@ -594,10 +593,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     public void shareSessionTranscript() {
         TerminalSession session = mActivity.getCurrentSession();
-        if (session == null) return;
+        TerminalEmulator emulator = session == null ? null : session.getEmulator();
+        if (emulator == null) return;
 
-        String transcriptText = ShellUtils.getTerminalSessionTranscriptText(session, false, true);
-        if (transcriptText == null) return;
+        String transcriptText = emulator.getScreen().getTranscriptTextWithoutJoinedLines();
 
         // See https://github.com/termux/termux-app/issues/1166.
         transcriptText = DataUtils.getTruncatedCommandOutput(transcriptText, DataUtils.TRANSACTION_SIZE_LIMIT_IN_BYTES, false, true, false).trim();
@@ -614,9 +613,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     public void showUrlSelection() {
         TerminalSession session = mActivity.getCurrentSession();
-        if (session == null) return;
+        TerminalEmulator emulator = session == null ? null : session.getEmulator();
+        if (emulator == null) return;
 
-        String text = ShellUtils.getTerminalSessionTranscriptText(session, true, true);
+        String text = emulator.getScreen().getTranscriptTextWithFullLinesJoined();
 
         LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(text);
         if (urlSet.isEmpty()) {

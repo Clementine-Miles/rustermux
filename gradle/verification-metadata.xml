@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <!-- Scope checksum enforcement to the packaged third-party libraries and AGP entry artifact. -->
+      <trusted-artifacts>
+         <trust group="^(?!(com\.android\.tools\.build|org\.tomlj|org\.antlr|org\.checkerframework)$).*" regex="true"/>
+         <trust group="com\.android\.tools\.build" name="^(?!gradle$).*" regex="true"/>
+         <trust group="org\.tomlj" name="^(?!tomlj$).*" regex="true"/>
+         <trust group="org\.antlr" name="^(?!antlr4-runtime$).*" regex="true"/>
+         <trust group="org\.checkerframework" name="^(?!checker-qual$).*" regex="true"/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="com.android.tools.build" name="gradle" version="9.5.3">
+         <artifact name="gradle-9.5.3.jar">
+            <sha256 value="1fe359f8e9cd9dcd8d54c4f6547e43a24cf3a968064e34755a472c4eb410adcd" origin="Google Maven SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="gradle-9.5.3.module">
+            <sha256 value="db3d5b05c656ec40396effe1293298e2b13104e316c4bcb6a19dbafad8c86d05" origin="Google Maven SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="gradle-9.5.3.pom">
+            <sha256 value="dee29ade82bed203dd7f111adf611cf5f4748df1bf7d26738bb4ddc6a017770c" origin="Google Maven SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.antlr" name="antlr4-runtime" version="4.11.1">
+         <artifact name="antlr4-runtime-4.11.1.jar">
+            <sha256 value="e06c6553c1ccc14d36052ec4b0fc6f13b808cf957b5b1dc3f61bf401996ada59" origin="Matching Maven Central endpoints and published SHA-1"/>
+         </artifact>
+         <artifact name="antlr4-runtime-4.11.1.pom">
+            <sha256 value="c456ec2959078c591fbd7ef69ad9400a727920068d746989c74ab804ed681b34" origin="Matching Maven Central endpoints and published SHA-1"/>
+         </artifact>
+      </component>
+      <component group="org.checkerframework" name="checker-qual" version="3.43.0">
+         <artifact name="checker-qual-3.43.0.jar">
+            <sha256 value="3fbc2e98f05854c3df16df9abaa955b91b15b3ecac33623208ed6424640ef0f6" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="checker-qual-3.43.0.module">
+            <sha256 value="f8163327245ab8625532948c72a930548cd97f34d6c3fe860fa6aec5a34d79b4" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="checker-qual-3.43.0.pom">
+            <sha256 value="9313bf53b3efd8aaca266eea8b96e307976b65c0b16510cc6f02319fbaebed43" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.checkerframework" name="checker-qual" version="2.5.8">
+         <artifact name="checker-qual-2.5.8.pom">
+            <sha256 value="33ac6a0f1341ae96647c7d4465f4aa3d24fe97d2697bcee2ceae6fc8b5ef2c3c" origin="Matching Maven Central endpoints and published SHA-1"/>
+         </artifact>
+      </component>
+      <component group="org.checkerframework" name="checker-qual" version="3.21.2">
+         <artifact name="checker-qual-3.21.2.jar">
+            <sha256 value="7e8554c902b9b839e61396cfe3a64c84ecabfb8eb652c410bfd8e4f5c1a8ece8" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="checker-qual-3.21.2.module">
+            <sha256 value="5ae9ddde3bea276c44c3ca907140e216e6e3d5d8891a41ced031ae033207129e" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="checker-qual-3.21.2.pom">
+            <sha256 value="81c7d4709177f65a40bcd584d89a857f1ac389c545c5ae6940cb6f143723a395" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.tomlj" name="tomlj" version="1.1.1">
+         <artifact name="tomlj-1.1.1.jar">
+            <sha256 value="383b7c66966c42ee4913ec977a7b6573631866bddc5318ec4a6215b688dd0d6c" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="tomlj-1.1.1.pom">
+            <sha256 value="1393089af1f9260c004c22313197cae9db1385ccbb30499a82d5a931d1762f66" origin="Maven Central SHA-256 sidecar"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>

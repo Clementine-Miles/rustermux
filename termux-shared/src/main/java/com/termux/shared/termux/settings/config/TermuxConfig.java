@@ -1,7 +1,6 @@
 package com.termux.shared.termux.settings.config;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -52,8 +51,9 @@ public final class TermuxConfig {
     private final Path home;
     private final Path file;
     private final Path lastGoodFile;
-    private final TomlDocument template;
-    private final String bundledWarning;
+    private final Supplier<String> bundledSource;
+    private TomlDocument template;
+    private String bundledWarning;
     private final Supplier<LegacySettings> migration;
     private final Snapshot defaults;
     private final Executor worker;
@@ -67,23 +67,27 @@ public final class TermuxConfig {
     public static synchronized TermuxConfig get(Context context) {
         if (instance == null) {
             Context app = context.getApplicationContext();
-            Path home = app.getFilesDir().toPath().resolve("home");
-            SharedPreferences preferences = app.getSharedPreferences(
-                TermuxConstants.TERMUX_DEFAULT_PREFERENCES_FILE_BASENAME_WITHOUT_EXTENSION, Context.MODE_PRIVATE);
-            String bundled = null;
-            try (InputStream input = app.getAssets().open(DEFAULT_ASSET)) {
-                bundled = readUtf8(input);
-            } catch (IOException e) {
-                // Static safe values keep the app usable if the bundled asset cannot be read.
-            }
-            Path lastGood = app.getNoBackupFilesDir().toPath().resolve("rustermux-last-good.toml");
+            File files = app.getFilesDir();
+            Path home = (files == null ? app.getDataDir().toPath().resolve("files") : files.toPath()).resolve("home");
+            File checkpointDirectory = app.getNoBackupFilesDir();
+            Path lastGood = checkpointDirectory == null ? null
+                : checkpointDirectory.toPath().resolve("rustermux-last-good.toml");
             Handler main = new Handler(Looper.getMainLooper());
             Executor worker = Executors.newSingleThreadExecutor(task -> new Thread(task, "configuration-io"));
-            instance = new TermuxConfig(home, bundled, () -> LegacySettings.read(home, preferences.getAll()),
-                lastGood, worker, main::post);
-            instance.reload();
+            instance = new TermuxConfig(home, () -> readBundled(app), () -> LegacySettings.read(home,
+                app.getSharedPreferences(TermuxConstants.TERMUX_DEFAULT_PREFERENCES_FILE_BASENAME_WITHOUT_EXTENSION,
+                    Context.MODE_PRIVATE).getAll()), lastGood, worker, main::post);
+            instance.loadAtStartup();
         }
         return instance;
+    }
+
+    private static String readBundled(Context context) {
+        try (InputStream input = context.getAssets().open(DEFAULT_ASSET)) {
+            return readUtf8(input);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     TermuxConfig(Path home, String bundled, Supplier<LegacySettings> migration) {
@@ -96,21 +100,35 @@ public final class TermuxConfig {
 
     TermuxConfig(Path home, String bundled, Supplier<LegacySettings> migration, Path lastGoodFile,
                  Executor worker, Executor dispatcher) {
+        this(home, () -> bundled, migration, lastGoodFile, worker, dispatcher);
+    }
+
+    private TermuxConfig(Path home, Supplier<String> bundledSource, Supplier<LegacySettings> migration, Path lastGoodFile,
+                         Executor worker, Executor dispatcher) {
         this.home = home;
         this.file = home.resolve(".config/rustermux/config.toml");
         this.lastGoodFile = lastGoodFile;
         this.migration = migration;
         this.worker = worker;
         this.dispatcher = dispatcher;
+        this.bundledSource = bundledSource;
+        this.defaults = new Snapshot(Collections.emptyMap());
+        latestIo = new Publication(0, new Update(defaults, null, 0, true));
+        published = new AtomicReference<>(latestIo);
+    }
+
+    /** The bundled asset is needed to create a new configuration, not to read an existing one. */
+    private TomlDocument defaultTemplate() {
+        if (template != null) return template;
         TomlDocument document = null;
-        Snapshot initial = new Snapshot(Collections.emptyMap());
+        String bundled = bundledSource.get();
         if (bundled != null) {
             try {
                 document = new TomlDocument(bundled);
                 if (!document.parsed.contains(ConfigKeys.VERSION.path)) throw new IOException("Missing bundled version.");
-                Snapshot bundledValues = decode(document, initial, true).snapshot;
+                Snapshot bundledValues = decode(document, defaults, true).snapshot;
                 for (ConfigKeys.Key<?> key : ConfigKeys.SCHEMA.values()) {
-                    if (!Objects.equals(bundledValues.get(key), initial.get(key))) {
+                    if (!Objects.equals(bundledValues.get(key), defaults.get(key))) {
                         throw new IOException("Bundled default disagrees with the schema: " + key.path);
                     }
                 }
@@ -118,11 +136,9 @@ public final class TermuxConfig {
                 document = null;
             }
         }
-        this.bundledWarning = document == null ? "Bundled configuration unavailable; using compiled schema defaults." : null;
-        this.template = document == null ? minimalTemplate() : document;
-        this.defaults = initial;
-        latestIo = new Publication(0, new Update(initial, null, 0, true));
-        published = new AtomicReference<>(latestIo);
+        bundledWarning = document == null ? "Bundled configuration unavailable; using compiled schema defaults." : null;
+        template = document == null ? minimalTemplate() : document;
+        return template;
     }
 
     public File file() {
@@ -144,12 +160,17 @@ public final class TermuxConfig {
         return published.get().update;
     }
 
-    /** Synchronous startup and host-test entry point. UI callers use reloadAsync. */
-    public synchronized boolean reload() {
-        return publish(load(false)).succeeded();
+    /** Startup settings must be visible before integrations such as the Activity Manager bridge start. */
+    synchronized void loadAtStartup() {
+        publish(load(false, true));
     }
 
-    private synchronized Publication load(boolean deliberate) {
+    /** Synchronous host-test entry point. UI callers use reloadAsync. */
+    public synchronized boolean reload() {
+        return publish(load(false, false)).succeeded();
+    }
+
+    private synchronized Publication load(boolean deliberate, boolean deferCheckpoint) {
         try {
             String source;
             String migrationWarning = null;
@@ -162,9 +183,20 @@ public final class TermuxConfig {
                 migrationWarning = initialized.warning;
             }
             Validated result = decode(new TomlDocument(source), defaults, false);
-            rememberLastGood(source);
             String warning = joinWarnings(bundledWarning, joinWarnings(migrationWarning, result.warning));
-            return finish(result.snapshot, warning, true, deliberate);
+            Publication publication = finish(result.snapshot, warning, true, deliberate);
+            hasLoadedSavedConfig = true;
+            if (deferCheckpoint && lastGoodFile != null) {
+                String saved = source;
+                worker.execute(() -> {
+                    synchronized (this) {
+                        if (latestIo == publication) checkpoint(saved);
+                    }
+                });
+            } else {
+                checkpoint(source);
+            }
+            return publication;
         } catch (IOException | RuntimeException e) {
             return finish(lastGoodSnapshot(), "Could not reload " + file + ". " + e.getMessage(), false, false);
         }
@@ -172,7 +204,7 @@ public final class TermuxConfig {
 
     /** Reads and validates off the UI thread, in order with writes. */
     public void reloadAsync(Consumer<Update> completion) {
-        execute(() -> load(true), completion);
+        execute(() -> load(true, false), completion);
     }
 
     /** Commits a UI edit only if that key is unchanged since the originating snapshot. */
@@ -258,7 +290,8 @@ public final class TermuxConfig {
                 Validated result = decode(updated, defaults, false);
                 if (!source.equals(updated.text)) install(file, updated.text, true, source);
                 else requireUnchanged(file, source);
-                rememberLastGood(updated.text);
+                hasLoadedSavedConfig = true;
+                checkpoint(updated.text);
                 return finish(result.snapshot, joinWarnings(bundledWarning, result.warning), true, false);
             }
         } catch (IOException | RuntimeException e) {
@@ -280,8 +313,7 @@ public final class TermuxConfig {
         return home.resolve(path).normalize();
     }
 
-    private void rememberLastGood(String source) {
-        hasLoadedSavedConfig = true;
+    private void checkpoint(String source) {
         if (lastGoodFile != null) {
             try {
                 String previous;
@@ -323,7 +355,7 @@ public final class TermuxConfig {
             }
             boolean migrated = hasLoadedSavedConfig || (lastGoodFile != null && Files.exists(lastGoodFile));
             LegacySettings legacy = migrated ? new LegacySettings() : migration.get();
-            TomlDocument document = template;
+            TomlDocument document = defaultTemplate();
             for (Map.Entry<ConfigKeys.Key<?>, Object> entry : legacy.values.entrySet()) {
                 document = document.set(entry.getKey(), entry.getValue());
             }

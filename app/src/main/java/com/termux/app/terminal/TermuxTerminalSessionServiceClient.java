@@ -6,7 +6,6 @@ import androidx.annotation.Nullable;
 import com.termux.R;
 import com.termux.app.TermuxService;
 import com.termux.shared.logger.Logger;
-import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.terminal.TerminalSession;
 
 /** Persistent PTY client. UI callbacks are optional while the terminal service is running. */

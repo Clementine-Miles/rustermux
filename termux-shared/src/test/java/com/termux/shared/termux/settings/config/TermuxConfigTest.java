@@ -38,7 +38,7 @@ public class TermuxConfigTest {
         Files.createDirectories(secondary.getParent());
         write(secondary, "terminal-margin-horizontal=22\n");
         Path colors = home.resolve(".termux/colors.properties");
-        write(colors, "background=#123456\ncolor1=#ff0000\n");
+        write(colors, "background=#123456\ncolor1=#ff0000\ncolor2=rgb:ffff/0101/0000\ncolor3=#08f\n");
         TermuxConfig store = new TermuxConfig(home, DEFAULTS,
             () -> LegacySettings.read(home, Map.of("screen_always_on", true)));
         assertTrue(store.diagnostic(), store.reload());
@@ -46,11 +46,48 @@ public class TermuxConfigTest {
         assertTrue(store.snapshot().get(ConfigKeys.KEEP_SCREEN_ON));
         assertEquals("custom", store.snapshot().get(ConfigKeys.PALETTE));
         assertEquals("#ff0000", store.snapshot().get(ConfigKeys.ANSI_COLORS).get("1"));
+        assertEquals("#ff0100", store.snapshot().get(ConfigKeys.ANSI_COLORS).get("2"));
+        assertEquals("#0088ff", store.snapshot().get(ConfigKeys.ANSI_COLORS).get("3"));
         assertEquals(primary, read(properties));
 
         write(properties, "terminal-margin-horizontal=99\n");
         assertTrue(store.reload());
         assertEquals(11, (int) store.snapshot().get(ConfigKeys.MARGIN_HORIZONTAL));
+    }
+
+    @Test
+    public void startupPublishesSettingsBeforeWritingTheRecoveryCheckpoint() throws Exception {
+        Path home = temp.newFolder("home").toPath();
+        Path lastGood = home.resolve("last-known-good.toml");
+        Queue<Runnable> io = new ArrayDeque<>();
+        TermuxConfig store = new TermuxConfig(home, DEFAULTS, LegacySettings::new, lastGood, io::add, Runnable::run);
+        Path file = store.file().toPath();
+        Files.createDirectories(file.getParent());
+        String source = "version = 1\n[terminal]\nam-socket = false\n";
+        write(file, source);
+
+        store.loadAtStartup();
+
+        assertFalse(store.snapshot().get(ConfigKeys.AM_SOCKET));
+        assertFalse(Files.exists(lastGood));
+        assertEquals(1, io.size());
+        io.remove().run();
+        assertEquals(source, read(lastGood));
+    }
+
+    @Test
+    public void anOlderStartupCheckpointCannotReplaceANewerWrite() throws Exception {
+        Path home = temp.newFolder("home").toPath();
+        Path lastGood = home.resolve("last-known-good.toml");
+        Queue<Runnable> io = new ArrayDeque<>();
+        TermuxConfig store = new TermuxConfig(home, DEFAULTS, LegacySettings::new, lastGood, io::add, Runnable::run);
+
+        store.loadAtStartup();
+        assertTrue(store.set(ConfigKeys.AM_SOCKET, false));
+        io.remove().run();
+
+        assertEquals(read(store.file().toPath()), read(lastGood));
+        assertFalse(store.snapshot().get(ConfigKeys.AM_SOCKET));
     }
 
     @Test

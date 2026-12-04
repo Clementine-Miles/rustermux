@@ -43,7 +43,7 @@ public class RecursiveFileDeleteTest {
         Path dangling = Files.createSymbolicLink(directory.resolve("dangling"), root.resolve("missing"));
         assertNotNull(FileUtils.deleteRegularFile(null, dangling.toString(), false));
         assertTrue(Files.isSymbolicLink(dangling));
-        assertNull(FileUtils.clearDirectory(directory.toString()));
+        assertNull(FileUtils.clearDirectory("test directory", directory.toString()));
         assertTrue(Files.isDirectory(directory));
         assertFalse(Files.exists(dangling, LinkOption.NOFOLLOW_LINKS));
         assertFalse(Files.exists(nested));
@@ -51,22 +51,22 @@ public class RecursiveFileDeleteTest {
         assertNull(FileUtils.deleteDirectoryFile(null, directory.toString(), false));
         assertNotNull(FileUtils.deleteDirectoryFile(null, directory.toString(), false));
         assertNull(FileUtils.deleteDirectoryFile(null, directory.toString(), true));
-        assertNull(FileUtils.clearDirectory(directory.toString()));
+        assertNull(FileUtils.clearDirectory("test directory", directory.toString()));
         assertTrue(Files.isDirectory(directory));
     }
 
     @Test public void refusesProtectedRootsPathsWithParentLinksAndUnexpectedRootTypes() throws IOException {
-        assertNotNull(FileUtils.clearDirectory("/"));
+        assertNotNull(FileUtils.clearDirectory("test directory", "/"));
         assertNotNull(FileUtils.deleteFile(null, TermuxConstants.TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH, true));
-        assertNotNull(FileUtils.clearDirectory(TermuxConstants.TERMUX_FILES_DIR_PATH));
-        assertNotNull(FileUtils.clearDirectory(TermuxConstants.TERMUX_HOME_DIR_PATH));
+        assertNotNull(FileUtils.clearDirectory("test directory", TermuxConstants.TERMUX_FILES_DIR_PATH));
+        assertNotNull(FileUtils.clearDirectory("test directory", TermuxConstants.TERMUX_HOME_DIR_PATH));
         assertNotNull(FileUtils.deleteFile(null, TermuxConstants.TERMUX_PREFIX_DIR_PATH, true));
-        assertNotNull(FileUtils.clearDirectory(TermuxConstants.TERMUX_HOME_DIR_PATH.replace("/data/data", "/data/user/0")));
+        assertNotNull(FileUtils.clearDirectory("test directory", TermuxConstants.TERMUX_HOME_DIR_PATH.replace("/data/data", "/data/user/0")));
         Path outside = Files.createDirectory(root().resolve("outside"));
         Path victim = Files.write(outside.resolve("victim"), new byte[]{1});
         Path link = Files.createSymbolicLink(root().resolve("link"), outside);
         assertNotNull(FileUtils.deleteFile(null, link.resolve("victim").toString(), true));
-        assertNotNull(FileUtils.clearDirectory(link.toString()));
+        assertNotNull(FileUtils.clearDirectory("test directory", link.toString()));
         assertThrows(IOException.class, () -> RecursiveFileDelete.delete(outside, false, false));
         assertTrue(Files.exists(victim));
         assertNull(FileUtils.deleteSymlinkFile(null, link.toString(), false));
