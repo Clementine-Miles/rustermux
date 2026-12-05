@@ -3,6 +3,8 @@ package com.termux.terminal;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.Nullable;
+
 import com.termux.process.NativeProcess;
 import com.termux.process.PtyProcess;
 
@@ -18,6 +20,7 @@ public final class TerminalSession extends TerminalOutput {
     private final Integer mTranscriptRows;
     private final byte[] mUtf8InputBuffer = new byte[5];
     private PtyProcess mProcess;
+    private long mViewportGeneration;
 
     public TerminalSession(Integer transcriptRows, TerminalSessionClient client) {
         mTranscriptRows = transcriptRows;
@@ -88,9 +91,20 @@ public final class TerminalSession extends TerminalOutput {
         return mProcess == null ? null : mProcess.snapshot();
     }
 
+    /** Offer one complete input batch. Returns false when the transport cannot accept it. */
+    public boolean offerInput(byte[] data, int offset, int count) {
+        return mProcess != null && mProcess.writeInput(data, offset, count);
+    }
+
+    public boolean paste(String text) {
+        if (mEmulator == null || mProcess == null) return false;
+        byte[] encoded = mEmulator.formatPaste(text).getBytes(StandardCharsets.UTF_8);
+        return offerInput(encoded, 0, encoded.length);
+    }
+
     @Override
     public void write(byte[] data, int offset, int count) {
-        if (mProcess != null && !mProcess.writeInput(data, offset, count) && isRunning()) {
+        if (!offerInput(data, offset, count) && isRunning()) {
             mClient.onInputRejected(this);
         }
     }
@@ -130,6 +144,17 @@ public final class TerminalSession extends TerminalOutput {
             mUtf8InputBuffer[bufferPosition++] = (byte) (0b10000000 | (codePoint & 0b111111));
         }
         write(mUtf8InputBuffer, 0, bufferPosition);
+    }
+
+    /**
+     * Copy up to one screen of requested rows, including scrollback at negative row coordinates.
+     * The generation is a capture ordinal scoped to this session. A zero row count reads metadata.
+     */
+    public @Nullable TerminalViewport snapshotViewport(int topRow, int rowCount) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            throw new IllegalStateException("Terminal viewports are captured on the main looper");
+        }
+        return mEmulator == null ? null : mEmulator.snapshotViewport(mHandle, ++mViewportGeneration, topRow, rowCount);
     }
 
     public TerminalEmulator getEmulator() {

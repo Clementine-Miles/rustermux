@@ -1,7 +1,6 @@
 package com.termux.app;
 
 import android.app.Application;
-import android.app.UiModeManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -9,7 +8,7 @@ import android.content.IntentFilter;
 
 import com.termux.api.util.ResultReturner;
 import com.termux.app.api.TermuxApiCommands;
-import com.termux.app.api.file.FileReceiverActivity;
+import com.termux.shared.android.PermissionUtils;
 import com.termux.shared.errors.Error;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
@@ -41,6 +40,7 @@ public class TermuxApplication extends Application {
         ResultReturner.setContext(context);
 
         configureReload(context);
+        TermuxCrashUtils.notifyLastCrash(context);
 
         // Check and create termux files directory. If failed to access it like in case of secondary
         // user or external sd card installation, then don't run files directory related code
@@ -70,41 +70,27 @@ public class TermuxApplication extends Application {
 
     private void configureReload(Context context) {
         TermuxConfig config = TermuxConfig.get(context);
-        final TermuxConfig.Snapshot[] applied = { config.snapshot() };
-        applyNightMode(applied[0].get(ConfigKeys.NIGHT_MODE));
-        FileReceiverActivity.updateFileReceiverActivityComponentsState(context);
-        config.addObserver(() -> {
-            TermuxConfig.Snapshot current = config.snapshot();
-            TermuxConfig.Snapshot previous = applied[0];
-            applied[0] = current;
-            Logger.setLogLevel(null, current.get(ConfigKeys.LOG_LEVEL));
-            String nightMode = current.get(ConfigKeys.NIGHT_MODE);
-            if (!previous.get(ConfigKeys.NIGHT_MODE).equals(nightMode)) applyNightMode(nightMode);
-            if (!previous.get(ConfigKeys.FILE_SHARE_DISABLED).equals(current.get(ConfigKeys.FILE_SHARE_DISABLED))
-                || !previous.get(ConfigKeys.FILE_VIEW_DISABLED).equals(current.get(ConfigKeys.FILE_VIEW_DISABLED))) {
-                FileReceiverActivity.updateFileReceiverActivityComponentsState(context);
-            }
-        });
+        config.addObserver(() -> Logger.setLogLevel(null, config.snapshot().get(ConfigKeys.LOG_LEVEL)));
+        IntentFilter filter = new IntentFilter(TermuxConstants.TERMUX_APP.ACTION_RELOAD_CONFIGURATION);
+        filter.addAction(TermuxConstants.TERMUX_APP.ACTION_REQUEST_STORAGE);
         context.registerReceiver(new BroadcastReceiver() {
             @Override
             public void onReceive(Context ignored, Intent intent) {
-                if (!"storage".equals(intent.getStringExtra(TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY.EXTRA_RELOAD_STYLE))) {
-                    reloadConfiguration(context, config);
+                if (TermuxConstants.TERMUX_APP.ACTION_REQUEST_STORAGE.equals(intent.getAction())
+                        || "storage".equals(intent.getStringExtra(TermuxConstants.TERMUX_APP.EXTRA_RELOAD_SELECTOR))) {
+                    if (PermissionUtils.checkAndRequestLegacyOrManageExternalStoragePermission(context, -1, false)) {
+                        TermuxInstaller.setupStorageSymlinks(context);
+                    } else {
+                        Logger.logWarn(LOG_TAG, "Storage permission requires an active platform permission host.");
+                    }
+                } else {
+                    reloadConfiguration(config);
                 }
             }
-        }, new IntentFilter(TermuxConstants.TERMUX_APP.TERMUX_ACTIVITY.ACTION_RELOAD_STYLE), Context.RECEIVER_NOT_EXPORTED);
+        }, filter, Context.RECEIVER_NOT_EXPORTED);
     }
 
-    private void applyNightMode(String nightMode) {
-        int mode;
-        if ("true".equals(nightMode)) mode = UiModeManager.MODE_NIGHT_YES;
-        else if ("false".equals(nightMode)) mode = UiModeManager.MODE_NIGHT_NO;
-        else mode = UiModeManager.MODE_NIGHT_AUTO;
-        // AUTO clears the application override so the platform can follow system settings.
-        getSystemService(UiModeManager.class).setApplicationNightMode(mode);
-    }
-
-    private void reloadConfiguration(Context context, TermuxConfig config) {
+    private void reloadConfiguration(TermuxConfig config) {
         if (reloadRunning) {
             reloadAgain = true;
             return;
@@ -113,10 +99,10 @@ public class TermuxApplication extends Application {
         config.reloadAsync(update -> {
             reloadRunning = false;
             String diagnostic = update.diagnostic();
-            if (diagnostic != null && config.isCurrent(update)) Logger.logErrorAndShowToast(context, LOG_TAG, diagnostic);
+            if (diagnostic != null && config.isCurrent(update)) Logger.logError(LOG_TAG, diagnostic);
             if (reloadAgain) {
                 reloadAgain = false;
-                reloadConfiguration(context, config);
+                reloadConfiguration(config);
             }
         });
     }

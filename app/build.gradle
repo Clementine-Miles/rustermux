@@ -76,7 +76,7 @@ android {
 
 dependencies {
     compileOnly libs.androidx.annotation
-    implementation project(":terminal-view")
+    implementation project(":terminal-emulator")
     implementation project(":termux-shared")
 
     testImplementation libs.junit4

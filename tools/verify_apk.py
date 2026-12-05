@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the native libraries and embedded bootstrap in a rustermux APK."""
+"""Check the Android surface, native files, and embedded Bootstrap in a Rustermux APK."""
 
 import argparse
 from hashlib import sha256
@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 import struct
 import subprocess
+import tempfile
 from zipfile import BadZipFile, ZipFile
 
 
@@ -16,6 +17,7 @@ BUILD_PROPERTIES = dict(line.split("=", 1) for line in (ROOT / "gradle.propertie
                         if line and not line.startswith("#"))
 ABI = "arm64-v8a"
 PACKAGE = "com.termux"
+COMPILE_SDK = 36
 MIN_SDK = 34
 TARGET_SDK = 28
 NATIVE_API = 34
@@ -60,17 +62,27 @@ API_WRAPPERS = {
         "saf-managedir", "saf-mkdir", "saf-read", "saf-rm", "saf-stat", "saf-write",
     )
 }
-PRIVATE_API_COMPONENTS = {
-    "com.termux.api.TermuxApiReceiver",
-    "com.termux.api.apis.ShareAPI$ContentProvider",
-    "com.termux.api.apis.SAFAPI$SAFActivity",
-    "com.termux.api.apis.StorageGetAPI$StorageActivity",
+DOCUMENT_PROVIDER = "com.termux.filepicker.TermuxDocumentsProvider"
+EXPECTED_COMPONENTS = {
+    "activity": {
+        "com.termux.api.apis.SAFAPI$SAFActivity",
+        "com.termux.api.apis.StorageGetAPI$StorageActivity",
+    },
+    "receiver": {"com.termux.app.TermuxOpenReceiver", "com.termux.api.TermuxApiReceiver"},
+    "provider": {
+        DOCUMENT_PROVIDER, "com.termux.app.TermuxOpenReceiver$ContentProvider",
+        "com.termux.api.apis.ShareAPI$ContentProvider",
+    },
+    "service": {"com.termux.app.TermuxService"},
 }
-EXPORTED_COMPONENTS = {
-    "com.termux.app.TermuxActivity",
-    "com.termux.app.api.file.FileShareReceiverActivity",
-    "com.termux.app.api.file.FileViewReceiverActivity",
-    "com.termux.filepicker.TermuxDocumentsProvider",
+PROVIDER_AUTHORITIES = {
+    DOCUMENT_PROVIDER: "com.termux.documents",
+    "com.termux.app.TermuxOpenReceiver$ContentProvider": "com.termux.files",
+    "com.termux.api.apis.ShareAPI$ContentProvider": "com.termux.api.sharedfiles",
+}
+FORBIDDEN_MANIFEST_NAMES = {
+    "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER",
+    "android.app.shortcuts",
 }
 EXPECTED_PERMISSIONS = {
     "android.permission." + permission for permission in (
@@ -79,9 +91,61 @@ EXPECTED_PERMISSIONS = {
         "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "VIBRATE",
     )
 }
-RETIRED_DRAWABLES = {
-    "current_session", "current_session_black", "session_background_selected",
-    "session_background_black_selected", "session_ripple", "session_ripple_black",
+REQUIRED_RESOURCES = {
+    "mipmap/ic_launcher", "mipmap/ic_launcher_round", "drawable/ic_foreground",
+    "drawable/ic_error_notification", "drawable/ic_service_notification",
+    "string/application_name", "string/shared_user_label",
+} | {
+    f"drawable/ic_{name}_black_24dp" for name in (
+        "check_circle", "code", "email", "error", "event_note", "favorite", "file_download", "file_upload",
+        "info", "message", "notifications", "play_arrow", "schedule", "star", "sync", "warning",
+    )
+}
+RETIRED_RESOURCES = {"xml/shortcuts", "raw/bell"} | {
+    f"drawable/{name}" for name in (
+        "current_session", "current_session_black", "session_background_selected",
+        "session_background_black_selected", "session_ripple", "session_ripple_black",
+        "ic_new_session", "text_select_handle_left_material", "text_select_handle_right_material",
+    )
+} | {
+    f"style/{name}" for name in (
+        "Theme.TermuxApp.Platform", "Theme.TermuxApp.DayNight.DarkActionBar",
+        "Theme.TermuxApp.DayNight.NoActionBar", "Theme.TermuxActivity.DayNight.NoActionBar",
+    )
+}
+RETIRED_CLASSES = {
+    "com/termux/app/TermuxActivity", "com/termux/app/activities/SettingsActivity",
+    "com/termux/app/api/file/FileReceiverActivity", "com/termux/shared/diagnostics/DiagnosticActivity",
+} | {
+    "com/termux/app/terminal/" + name for name in (
+        "Osc52ClipboardConfirmation", "SessionTabs", "TerminalAppearance", "TermuxActivityRootView",
+        "TermuxTerminalSessionActivityClient", "TermuxTerminalViewClient", "TermuxTerminalViewClientBase",
+    )
+} | {"com/termux/app/ui/AppIcons", "com/termux/app/ui/TerminalScreen"}
+FONT_DIRECTORY = "assets/appearance/fonts/"
+FONT_HASHES = {
+    "HackNerdFontMono-Regular.ttf": "e5aeb58577a8acf2b42083e4a07ce48bd53116fdd868636403cadb5b547351be",
+    "JetBrains-Mono.ttf": "3c5fb9d71ef1e2363ba27503f0b80907b34138c31a09c99cb5355171c62bc810",
+}
+PALETTE_DIRECTORY = "assets/rustermux/palettes/"
+PALETTE_FILES = {
+    "gruvbox-dark.properties", "gruvbox-light.properties",
+} | {
+    f"gruvbox-material-{tone}-{contrast}.properties"
+    for tone in ("dark", "light") for contrast in ("hard", "medium", "soft")
+}
+REQUIRED_ASSETS = {
+    "assets/rustermux/default-config.toml", "assets/shell/motd.sh", "assets/shell/termux-reload-settings",
+} | {
+    f"assets/appearance/licenses/{name}" for name in (
+        "APPEARANCE-SOURCES.md", "Gruvbox-Material-LICENSE.txt", "Hack-Nerd-Font-LICENSE.md",
+        "Hack-Nerd-Font-README.md", "JetBrains-Mono-LICENSE.txt", "JetBrains-Mono.txt",
+        "Nerd-Fonts-LICENSE.txt", "Termux-Styling-LICENSE.md",
+    )
+} | {
+    f"assets/termux-api/{name}" for name in (
+        "ANDROID-LICENSE.md", "GPL-3.0.txt", "LICENSE", "UPSTREAM.md", "retired-wrappers.sha256",
+    )
 }
 
 
@@ -197,6 +261,10 @@ def verify_manifest(apk_path, build_tools):
     package = re.fullmatch(r"package: name='([^']+)'.*", badging[0]) if badging else None
     if package is None or package.group(1) != PACKAGE:
         raise ValueError(f"APK package must be {PACKAGE}")
+    if f"compileSdkVersion='{COMPILE_SDK}'" not in badging[0]:
+        raise ValueError(f"APK must declare compile SDK {COMPILE_SDK}")
+    if any(line.startswith("launchable-activity:") for line in badging):
+        raise ValueError("Headless APK must have no launchable activity")
     if f"minSdkVersion:'{MIN_SDK}'" not in badging or f"targetSdkVersion:'{TARGET_SDK}'" not in badging:
         raise ValueError(f"APK must declare minimum SDK {MIN_SDK} and target SDK {TARGET_SDK}")
     if [line.strip() for line in badging if line.startswith("native-code:")] != [
@@ -216,49 +284,142 @@ def verify_manifest(apk_path, build_tools):
     print(f"Verified {PACKAGE}, minimum SDK {MIN_SDK}, target SDK {TARGET_SDK}, and a non-debuggable manifest")
 
 
+def manifest_nodes(lines):
+    ancestors = []
+    for index, line in enumerate(lines):
+        element = re.match(r"^( +)E: (\S+)", line)
+        if element is None:
+            continue
+        depth = len(element.group(1))
+        while ancestors and ancestors[-1][0] >= depth:
+            ancestors.pop()
+        indent = " " * (depth + 2)
+        attrs = {}
+        for attribute in lines[index + 1:]:
+            if not attribute.startswith(indent + "A: "):
+                break
+            match = re.match(
+                r'\s+A: http://schemas.android.com/apk/res/android:(\w+)\([^)]*\)=("[^"]*"|\S+)', attribute
+            )
+            if match:
+                attrs[match.group(1)] = match.group(2).strip('"')
+        kind = element.group(2)
+        yield kind, attrs, tuple((parent_kind, parent_name) for _, parent_kind, parent_name in ancestors)
+        ancestors.append((depth, kind, attrs.get("name")))
+
+
+def verify_headless_manifest(apk_path, build_tools, resources):
+    lines = subprocess.check_output(
+        [build_tools / "aapt2", "dump", "xmltree", apk_path, "--file", "AndroidManifest.xml"], text=True
+    ).splitlines()
+    nodes = list(manifest_nodes(lines))
+    manifest = [attrs for kind, attrs, _ in nodes if kind == "manifest"]
+    application = [attrs for kind, attrs, _ in nodes if kind == "application"]
+    if len(manifest) != 1 or any(manifest[0].get(key) != value for key, value in {
+        "installLocation": "1", "sharedUserId": PACKAGE, "sharedUserMaxSdkVersion": "32",
+        "sharedUserLabel": resources["string/shared_user_label"],
+    }.items()):
+        raise ValueError("APK must preserve internal installation and shared-UID migration identity")
+    if len(application) != 1 or any(application[0].get(key) != value for key, value in {
+        "name": "com.termux.app.TermuxApplication", "allowBackup": "false", "requestLegacyExternalStorage": "true",
+        "extractNativeLibs": "true",
+        "icon": resources["mipmap/ic_launcher"], "roundIcon": resources["mipmap/ic_launcher_round"],
+        "label": resources["string/application_name"],
+    }.items()) or "theme" in application[0]:
+        raise ValueError("APK application identity, storage, or native extraction settings changed")
+    if not any(kind == "uses-feature" and attrs == {"name": "android.hardware.touchscreen", "required": "false"}
+               for kind, attrs, _ in nodes):
+        raise ValueError("APK must retain optional touchscreen support")
+
+    components = {kind: {} for kind in EXPECTED_COMPONENTS}
+    for kind, attrs, ancestors in nodes:
+        name = attrs.get("name")
+        if kind == "activity-alias" or name in FORBIDDEN_MANIFEST_NAMES:
+            raise ValueError("Headless APK retains a launcher or shortcut declaration")
+        if kind in components:
+            if (name is None or name in components[kind] or not ancestors
+                    or ancestors[-1] != ("application", "com.termux.app.TermuxApplication")):
+                raise ValueError(f"APK has an invalid or duplicate {kind} declaration")
+            components[kind][name] = attrs
+    for kind, expected in EXPECTED_COMPONENTS.items():
+        if components[kind].keys() != expected:
+            changed = ", ".join(sorted(components[kind].keys() ^ expected))
+            raise ValueError(f"Unexpected APK {kind} changes: {changed}")
+        for name, attrs in components[kind].items():
+            if attrs.get("exported") != ("true" if name == DOCUMENT_PROVIDER else "false"):
+                raise ValueError(f"Unexpected Android component export policy: {name}")
+    for name, authority in PROVIDER_AUTHORITIES.items():
+        provider = components["provider"][name]
+        if provider.get("authorities") != authority or provider.get("grantUriPermissions") != "true":
+            raise ValueError(f"APK provider must preserve its authority and per-URI grants: {name}")
+    if (components["provider"][DOCUMENT_PROVIDER].get("permission") != "android.permission.MANAGE_DOCUMENTS"
+            or not any(kind == "action" and attrs.get("name") == "android.content.action.DOCUMENTS_PROVIDER"
+                       and ancestors[-2:] == (("provider", DOCUMENT_PROVIDER), ("intent-filter", None))
+                       for kind, attrs, ancestors in nodes)):
+        raise ValueError("The exported documents provider must retain its platform registration and MANAGE_DOCUMENTS")
+    # Framework resource android:style/Theme.Translucent.NoTitleBar.
+    if any(attrs.get("excludeFromRecents") != "true" or attrs.get("theme") != "@0x01030010"
+           for attrs in components["activity"].values()):
+        raise ValueError("Private document pickers must preserve their platform themes and task behavior")
+
+
+def verify_headless_resources(apk, apk_path, build_tools):
+    resources = subprocess.check_output([build_tools / "aapt2", "dump", "resources", apk_path], text=True)
+    identifiers = {name: "@" + identifier for identifier, name in
+                   re.findall(r"^\s+resource\s+(0x[\da-f]+) (\S+/\S+)", resources, re.M)}
+    missing = REQUIRED_RESOURCES - identifiers.keys()
+    retired = RETIRED_RESOURCES & identifiers.keys()
+    if missing or retired:
+        raise ValueError(f"APK resource boundary changed (missing: {sorted(missing)}, retired: {sorted(retired)})")
+
+    entries = set(apk.namelist())
+    if missing := REQUIRED_ASSETS - entries:
+        raise ValueError(f"APK is missing required assets: {', '.join(sorted(missing))}")
+    for directory, expected in ((FONT_DIRECTORY, FONT_HASHES.keys()), (PALETTE_DIRECTORY, PALETTE_FILES)):
+        actual = {entry[len(directory):] for entry in entries if entry.startswith(directory) and not entry.endswith("/")}
+        if actual != expected:
+            raise ValueError(f"APK assets changed in {directory}: {', '.join(sorted(actual ^ expected))}")
+    for name, checksum in FONT_HASHES.items():
+        if sha256(apk.read(FONT_DIRECTORY + name)).hexdigest() != checksum:
+            raise ValueError(f"APK bundled font does not match its pinned SHA-256: {name}")
+    return identifiers
+
+
+def verify_headless_dex(apk, build_tools):
+    dex_entries = [entry for entry in apk.namelist() if re.fullmatch(r"classes(?:\d+)?\.dex", entry)]
+    if not dex_entries:
+        raise ValueError("APK contains no application DEX files")
+    required_backend = {
+        "com/termux/app/TermuxService$LocalBinder",
+        "com/termux/app/TermuxService$SessionObserver",
+        "com/termux/app/terminal/SessionRegistry$SessionInfo",
+        "com/termux/terminal/TerminalViewport",
+    }
+    with tempfile.TemporaryDirectory(prefix="rustermux-dex-") as temporary:
+        for entry in dex_entries:
+            dex = Path(temporary) / entry
+            dex.write_bytes(apk.read(entry))
+            dump = subprocess.check_output([build_tools / "dexdump", dex], text=True)
+            descriptors = re.findall(r"^\s*Class descriptor\s+: 'L([^']+);'$", dump, re.M)
+            if not descriptors:
+                raise ValueError(f"Cannot read class definitions in {entry}")
+            required_backend.difference_update(descriptors)
+            for descriptor in descriptors:
+                if descriptor.startswith("com/termux/view/") or descriptor.split("$", 1)[0] in RETIRED_CLASSES:
+                    raise ValueError(f"APK retains a retired Java frontend class: {descriptor}")
+    if required_backend:
+        raise ValueError(f"APK is missing frontend-independent backend types: {', '.join(sorted(required_backend))}")
+
+
 def verify_surface(apk, apk_path, build_tools):
     wrapper_dir = "assets/termux-api/bin/"
     wrappers = {entry[len(wrapper_dir):] for entry in apk.namelist() if entry.startswith(wrapper_dir) and not entry.endswith("/")}
     if wrappers != API_WRAPPERS:
         raise ValueError(f"Unexpected bundled API wrapper changes: {', '.join(sorted(wrappers ^ API_WRAPPERS))}")
-
-    manifest = subprocess.check_output(
-        [build_tools / "aapt2", "dump", "xmltree", apk_path, "--file", "AndroidManifest.xml"], text=True
-    ).splitlines()
-    components = {}
-    for index, line in enumerate(manifest):
-        component = re.match(r"^( +)E: (?:activity|activity-alias|receiver|service|provider) ", line)
-        if component is None:
-            continue
-        prefix = " " * (len(component.group(1)) + 2)
-        attrs = {}
-        for attribute in manifest[index + 1:]:
-            if not attribute.startswith(prefix + "A: "):
-                break
-            match = re.match(r"\s+A: http://schemas.android.com/apk/res/android:(\w+)\([^)]*\)=(\S+)", attribute)
-            if match:
-                attrs[match.group(1)] = match.group(2).strip('"')
-        if "name" in attrs:
-            components[attrs["name"]] = attrs
-    public = {name for name, attrs in components.items() if attrs.get("exported") == "true"}
-    if public != EXPORTED_COMPONENTS:
-        raise ValueError(f"Unexpected exported component changes: {', '.join(sorted(public ^ EXPORTED_COMPONENTS))}")
-    api_components = {name for name in components if name.startswith("com.termux.api.")}
-    if api_components != PRIVATE_API_COMPONENTS or any(components[name].get("exported") != "false" for name in api_components):
-        raise ValueError("Unexpected or exported Android API component")
-    if components.get("com.termux.app.TermuxService", {}).get("exported") != "false":
-        raise ValueError("The terminal service must be present and explicitly private")
-    sharing = components["com.termux.api.apis.ShareAPI$ContentProvider"]
-    if sharing.get("authorities") != "com.termux.api.sharedfiles" or sharing.get("grantUriPermissions") != "true":
-        raise ValueError("Android API sharing must use per-URI grants")
-    if components["com.termux.filepicker.TermuxDocumentsProvider"].get("permission") != "android.permission.MANAGE_DOCUMENTS":
-        raise ValueError("The exported documents provider must require MANAGE_DOCUMENTS")
-
-    resources = subprocess.check_output([build_tools / "aapt2", "dump", "resources", apk_path], text=True)
-    drawables = set(re.findall(r"^\s+resource\s+0x[\da-f]+ drawable/(\w+)", resources, re.M))
-    if drawables & RETIRED_DRAWABLES:
-        raise ValueError(f"APK retains sidebar drawables: {', '.join(sorted(drawables & RETIRED_DRAWABLES))}")
-    print(f"Verified {len(wrappers)} bundled API commands, private IPC, and retired API and sidebar exclusions")
+    resources = verify_headless_resources(apk, apk_path, build_tools)
+    verify_headless_manifest(apk_path, build_tools, resources)
+    verify_headless_dex(apk, build_tools)
+    print(f"Verified {len(wrappers)} API wrappers, retained Android bridges, and headless APK boundaries")
 
 
 def verify_signature(apk, apk_path, build_tools):

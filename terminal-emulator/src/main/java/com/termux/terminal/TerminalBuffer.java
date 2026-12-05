@@ -230,6 +230,18 @@ public final class TerminalBuffer {
         return (internalRow < 0) ? (mTotalRows + internalRow) : (internalRow % mTotalRows);
     }
 
+    TerminalViewport.Row snapshotRow(int row) {
+        TerminalRow line = mLines[externalToInternalRow(row)];
+        return line == null ? null : new TerminalViewport.Row(
+            new String(line.mText, 0, line.getSpaceUsed()), line.mLineWrap, line.mStyle);
+    }
+
+    TerminalViewport.SixelImage snapshotImage(int id) {
+        TerminalBitmap image = mTerminalBitmaps.get(id);
+        return image == null ? null : new TerminalViewport.SixelImage(id, image.mBitmap.getWidth(),
+            image.mBitmap.getHeight(), image.mCellWidth, image.mCellHeight);
+    }
+
     public void setLineWrap(int row) {
         mLines[externalToInternalRow(row)].mLineWrap = true;
     }

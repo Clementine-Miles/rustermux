@@ -191,37 +191,10 @@ public final class TermuxConstants {
         /** termux-am socket file path */
         public static final String TERMUX_AM_SOCKET_FILE_PATH = APPS_DIR_PATH + "/termux-am/am.sock"; // Default: "/data/data/com.termux/files/apps/com.termux/termux-am/am.sock"
 
-
-        /** Termux app FileShareReceiverActivity class name */
-        public static final String FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME = TERMUX_PACKAGE_NAME + ".app.api.file.FileShareReceiverActivity"; // Default: "com.termux.app.api.file.FileShareReceiverActivity"
-
-        /** Termux app FileViewReceiverActivity class name */
-        public static final String FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME = TERMUX_PACKAGE_NAME + ".app.api.file.FileViewReceiverActivity"; // Default: "com.termux.app.api.file.FileViewReceiverActivity"
-
-
-        /** Termux app core activity name. */
-        public static final String TERMUX_ACTIVITY_NAME = TERMUX_PACKAGE_NAME + ".app.TermuxActivity"; // Default: "com.termux.app.TermuxActivity"
-
-        /**
-         * Termux app core activity.
-         */
-        public static final class TERMUX_ACTIVITY {
-
-            /** Launcher action for an ordinary Android-native session. */
-            public static final String ACTION_OPEN_NATIVE_SHELL = TERMUX_PACKAGE_NAME + ".app.open_native_shell";
-
-            /** Intent action to make termux reload its termux session styling */
-            public static final String ACTION_RELOAD_STYLE = TermuxConstants.TERMUX_PACKAGE_NAME + ".app.reload_style"; // Default: "com.termux.app.reload_style"
-            /** Intent {@code String} extra for what to reload for the TERMUX_ACTIVITY.ACTION_RELOAD_STYLE intent. This has been deperecated. */
-            @Deprecated
-            public static final String EXTRA_RELOAD_STYLE = TermuxConstants.TERMUX_PACKAGE_NAME + ".app.reload_style"; // Default: "com.termux.app.reload_style"
-
-            /** Intent action to make termux request storage permissions */
-            public static final String ACTION_REQUEST_PERMISSIONS = TermuxConstants.TERMUX_PACKAGE_NAME + ".app.request_storage_permissions"; // Default: "com.termux.app.request_storage_permissions"
-        }
-
-
-
+        /** Existing private broadcast actions used by the packaged shell commands. */
+        public static final String ACTION_RELOAD_CONFIGURATION = TERMUX_PACKAGE_NAME + ".app.reload_style";
+        public static final String EXTRA_RELOAD_SELECTOR = ACTION_RELOAD_CONFIGURATION;
+        public static final String ACTION_REQUEST_STORAGE = TERMUX_PACKAGE_NAME + ".app.request_storage_permissions";
 
 
         /** Termux app core service name. */

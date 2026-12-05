@@ -1,6 +1,5 @@
-package com.termux.app;
+package com.termux.shared.termux.data;
 
-import com.termux.shared.termux.data.TermuxUrlUtils;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -8,7 +7,7 @@ import org.junit.Test;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 
-public class TermuxActivityTest {
+public class TermuxUrlUtilsTest {
 
     private void assertUrlsAre(String text, String... urls) {
         LinkedHashSet<String> expected = new LinkedHashSet<>();

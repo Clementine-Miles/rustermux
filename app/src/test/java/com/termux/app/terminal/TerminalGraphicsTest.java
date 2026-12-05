@@ -2,25 +2,26 @@ package com.termux.app.terminal;
 
 import android.app.Application;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.Typeface;
 
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
+import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalViewport;
 import com.termux.terminal.TextStyle;
-import com.termux.view.TerminalRenderer;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -45,6 +46,14 @@ public class TerminalGraphicsTest {
         assertEquals(8, bitmap.getWidth());
         assertEquals(12, bitmap.getHeight());
         assertEquals(new Rect(0, 0, 8, 12), terminal.getScreen().getSixelRect(style));
+        TerminalSession session = new TerminalSession(100, null);
+        ReflectionHelpers.setField(session, "mEmulator", terminal);
+        TerminalViewport viewport = session.snapshotViewport(0, 1);
+        assertEquals(session.mHandle, viewport.sessionId());
+        assertEquals(style, viewport.rows().get(0).styleAt(0));
+        assertEquals(List.of(new TerminalViewport.SixelImage(TextStyle.getTerminalBitmapNum(style), 8, 12, 8, 12)),
+            viewport.images());
+        assertEquals(viewport.generation() + 1, session.snapshotViewport(0, 0).generation());
         assertEquals("X", terminal.getSelectedText(0, 1, 0, 1));
     }
 
@@ -65,16 +74,6 @@ public class TerminalGraphicsTest {
         assertEquals(Color.RED, bitmap.getPixel(0, 0));
         assertEquals(Color.RED, bitmap.getPixel(2, 5));
         assertEquals(Color.TRANSPARENT, bitmap.getPixel(3, 0));
-
-        TerminalRenderer renderer = new TerminalRenderer(16, Typeface.MONOSPACE);
-        Bitmap frame = Bitmap.createBitmap((int) Math.ceil(renderer.getFontWidth() * terminal.mColumns),
-            renderer.getFontLineSpacing() * terminal.mRows, Bitmap.Config.ARGB_8888);
-        renderer.render(terminal, new Canvas(frame), 0, -1, -1, -1, -1);
-        assertTrue("The text run before the Sixel must be drawn",
-            hasPixelOfColor(frame, 0, (int) renderer.getFontWidth(), Color.GREEN));
-        assertTrue("The Sixel must be drawn in the adjacent cell",
-            hasPixelOfColor(frame, (int) Math.ceil(renderer.getFontWidth()),
-                (int) (2 * renderer.getFontWidth()), Color.RED));
 
         terminal.getScreen().clearTranscript();
         assertEquals(bitmap, terminal.getScreen().getSixelBitmap(style));
@@ -120,16 +119,6 @@ public class TerminalGraphicsTest {
         append(terminal, "\\");
 
         assertEquals(clipboardText, output.osc52Text);
-    }
-
-    private static boolean hasPixelOfColor(Bitmap bitmap, int left, int right, int color) {
-        for (int y = 0; y < bitmap.getHeight(); y++) {
-            for (int x = left; x < right; x++) {
-                int pixel = bitmap.getPixel(x, y);
-                if (Color.alpha(pixel) > 0 && (pixel & 0x00ffffff) == (color & 0x00ffffff)) return true;
-            }
-        }
-        return false;
     }
 
     private static void append(TerminalEmulator terminal, String text) {

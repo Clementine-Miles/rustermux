@@ -6,6 +6,7 @@ import com.termux.shared.shell.command.ExecutionRequest.Privilege;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 import androidx.annotation.Nullable;
 
@@ -20,7 +21,9 @@ public final class SessionRegistry<T> {
         public final String id;
         public final int number;
         @Nullable public final String name;
+        @Nullable public final String title;
         public final State state;
+        public final Environment environment;
         public final Privilege privilege;
         public final boolean active;
 
@@ -28,7 +31,9 @@ public final class SessionRegistry<T> {
             id = entry.id;
             number = entry.number;
             name = entry.name;
+            title = entry.title;
             state = entry.state;
+            environment = entry.environment;
             privilege = entry.privilege;
             this.active = active;
         }
@@ -41,6 +46,7 @@ public final class SessionRegistry<T> {
         final Privilege privilege;
         final Environment environment;
         String name;
+        String title;
         State state = State.CREATED;
 
         Entry(String id, int number, String name, T session, Privilege privilege, Environment environment) {
@@ -135,6 +141,15 @@ public final class SessionRegistry<T> {
         int index = indexOf(id);
         if (index < 0) return false;
         entries.get(index).name = name;
+        return true;
+    }
+
+    public boolean setTitle(String id, @Nullable String title) {
+        int index = indexOf(id);
+        if (index < 0) return false;
+        Entry<T> entry = entries.get(index);
+        if (Objects.equals(entry.title, title)) return false;
+        entry.title = title;
         return true;
     }
 

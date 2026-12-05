@@ -15,6 +15,18 @@ This is the implementation reference for replacing the Java presentation layer. 
 
 The contract does not require the future frontend to be an Android View. Android still owns permission and activity-result mediation, accessible input integration, notification dispatch and platform authorization. Rust may consume typed snapshots and issue frontend commands independently of those Android objects.
 
+## Available integration points
+
+| Capability | Backend interface | Lifetime or deferred work |
+| --- | --- | --- |
+| Sessions and process events | Bind to the private `TermuxService` in the same process. Its `LocalBinder` exposes `state()`, `observe()`, ordinary `requestSession(Environment)`, pending cancellation, and selection, rename, order, terminate and close operations. | Call on the Android main looper. The sole observer receives immutable registry projections with the execution environment and latest terminal title, viewport invalidation IDs, and typed non-render events. Close the observation when the presenter detaches. Bind first and start the Service before requesting work that must outlast the last binding. A session ID remains scoped to the Service registry and never represents a PID. |
+| Render state and input | `LocalBinder.snapshotViewport` returns bounded `TerminalViewport` data. `resize`, `offerInput`, `paste` and `reset` invoke the retained model using IDs. | Copy only a requested slice at most one screen high. Row text is UTF-16 with terminal-column offsets, wrapping and style values. A Sixel record describes a tile and image identity. Image pixels and the future graphics upload lifecycle need a dedicated interface. Treat capture order and session identity as a pair when dropping stale work. |
+| Configuration and appearance | `TermuxConfig.state()`, `reloadAsync`, `setAsync` and observers expose versioned Rust-backed snapshots and operation outcomes. The palette catalog and font files remain assets. | Reload and edit scheduling is separate from the terminal model. The Service applies palette and cursor values on the owner thread. A subsequent frontend owns font selection, measurement, appearance UI and window behavior. |
+| Safe platform actions | The retained private receiver, Android notification actions, system pickers and URI-grant providers own framework operations. `IncomingShare` prepares a checked request and optional typed hook for a future authorized host. | No inbound share Activity is registered. No deferred share or hook automatically executes. Ordinary Binder requests carry no Root authority. OSC 52 has no consent adapter and cannot call the clipboard. |
+| Future Root authority | Associate an opaque, request-specific one-use transaction with the active and trusted host and the intended provider launch. Consume only after a foreground user action. | No current API can mint this grant. A later adapter must invalidate pending grants on pause, host detachment, expiration and cancellation. Never represent Root approval as an intent extra or derive it from Unix socket peer UID. |
+
+The remaining sections describe the audited Java implementation at the retirement baseline. The source links refer to that baseline so they remain valid after deletion.
+
 ## Android session frontend and ownership
 
 Inventory is based on `fa8d6d6b`. These are the existing contracts for a terminal-backend cutover. The same `TerminalSession` object currently joins a UI session ID, `PtyProcess`, and the selected View's terminal model. The app has no public process-management Binder API. [Android manifest](https://github.com/Clementine-Miles/rustermux/blob/fa8d6d6b66ce45f5b46ae05ec6f4ec20bdc74b82/app/src/main/AndroidManifest.xml)

@@ -2,9 +2,9 @@ package com.termux.app.terminal;
 
 import android.app.Application;
 import android.content.Context;
-import android.graphics.Typeface;
 
 import com.termux.shared.termux.settings.config.ConfigKeys;
+import com.termux.shared.termux.settings.config.TerminalPalette;
 import com.termux.shared.termux.settings.config.TermuxConfig;
 import com.termux.terminal.TerminalColorScheme;
 import com.termux.terminal.TerminalColors;
@@ -16,25 +16,20 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadow.api.Shadow;
-import org.robolectric.shadows.ShadowTypeface;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-import static com.termux.app.terminal.TerminalAppearance.Setting.COLOR_SCHEME;
-import static com.termux.app.terminal.TerminalAppearance.Setting.FONT;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 34)
-public class TerminalAppearanceTest {
+public class TerminalAssetTest {
     private Context context;
     private TermuxConfig config;
-    private TerminalAppearance appearance;
 
     @Before
     public void setUp() throws Exception {
@@ -42,7 +37,6 @@ public class TerminalAppearanceTest {
         config = TermuxConfig.get(context);
         Files.write(config.file().toPath(), "version = 1\n".getBytes(StandardCharsets.UTF_8));
         assertTrue(config.diagnostic(), config.reload());
-        appearance = new TerminalAppearance(context);
     }
 
     @Test
@@ -60,22 +54,22 @@ public class TerminalAppearanceTest {
     }
 
     @Test
-    public void customColorsAndSelectionAreIndependentOfAppColors() {
+    public void customColorsAndSelectionAreIndependentOfAppColors() throws Exception {
         assertTrue(config.set(ConfigKeys.TERMINAL_BACKGROUND, "#123456"));
         assertTrue(config.set(ConfigKeys.TERMINAL_FOREGROUND, "#abcdef"));
         assertTrue(config.set(ConfigKeys.TERMINAL_SELECTION, "#aabbcc"));
         assertTrue(config.set(ConfigKeys.UI_BACKGROUND, "#010203"));
         selectPalette("custom", 0xff123456, 0xffabcdef);
         TerminalColorScheme colors = new TerminalColorScheme();
-        appearance.applyColorScheme(colors, config.snapshot());
+        colors.updateWith(TerminalPalette.load(context, config.snapshot()));
         assertEquals(0xffaabbcc, colors.selectionColor());
     }
 
     @Test
     public void fontChoiceUsesBundledOrValidatedCustomPaths() throws Exception {
-        assertEquals("appearance/fonts/HackNerdFontMono-Regular.ttf", fontSource(appearance.loadFont(config.snapshot())));
-        assertTrue(appearance.select(FONT, "jetbrains-mono"));
-        assertEquals("appearance/fonts/JetBrains-Mono.ttf", fontSource(appearance.loadFont(config.snapshot())));
+        assertEquals("hack-nerd-font-mono", config.snapshot().get(ConfigKeys.FONT));
+        assertFontAsset("HackNerdFontMono-Regular.ttf");
+        assertFontAsset("JetBrains-Mono.ttf");
         Path customFont = Path.of(config.workingDirectory("~/local.ttf"));
         Files.createDirectories(customFont.getParent());
         Files.deleteIfExists(customFont);
@@ -83,18 +77,18 @@ public class TerminalAppearanceTest {
             Files.copy(font, customFont);
         }
         assertTrue(config.set(ConfigKeys.FONT_PATH, "~/local.ttf"));
-        assertTrue(appearance.select(FONT, "custom"));
-        assertTrue(fontSource(appearance.loadFont(config.snapshot())).endsWith("local.ttf"));
+        assertTrue(config.diagnostic(), config.set(ConfigKeys.FONT, "custom"));
+        assertEquals(customFont.toRealPath(), config.customFont(config.snapshot().get(ConfigKeys.FONT_PATH)).toPath());
     }
 
     @Test
-    public void applyingDefaultsPreservesOscOverridesInEachSession() {
+    public void applyingDefaultsPreservesOscOverridesInEachSession() throws Exception {
         TerminalColors modified = new TerminalColors();
         TerminalColors unmodified = new TerminalColors();
         modified.tryParseColor(1, "#ff0000");
         modified.tryParseColor(TextStyle.COLOR_INDEX_BACKGROUND, "#112233");
-        assertTrue(appearance.select(COLOR_SCHEME, "gruvbox-light"));
-        appearance.applyColorScheme(TerminalColors.COLOR_SCHEME, config.snapshot());
+        assertTrue(config.set(ConfigKeys.PALETTE, "gruvbox-light"));
+        TerminalColors.COLOR_SCHEME.updateWith(TerminalPalette.load(context, config.snapshot()));
         modified.refreshDefaults();
         unmodified.refreshDefaults();
         assertEquals(0xffff0000, modified.mCurrentColors[1]);
@@ -104,20 +98,21 @@ public class TerminalAppearanceTest {
         assertEquals(0xfff9f5d7, modified.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND]);
     }
 
-    private void selectPalette(String name, int background, int foreground) {
-        assertTrue(config.diagnostic(), appearance.select(COLOR_SCHEME, name));
+    private void selectPalette(String name, int background, int foreground) throws Exception {
+        assertTrue(config.diagnostic(), config.set(ConfigKeys.PALETTE, name));
         assertPalette(background, foreground);
     }
 
-    private void assertPalette(int background, int foreground) {
+    private void assertPalette(int background, int foreground) throws Exception {
         TerminalColorScheme colors = new TerminalColorScheme();
-        appearance.applyColorScheme(colors, config.snapshot());
+        colors.updateWith(TerminalPalette.load(context, config.snapshot()));
         assertEquals(background, colors.mDefaultColors[TextStyle.COLOR_INDEX_BACKGROUND]);
         assertEquals(foreground, colors.mDefaultColors[TextStyle.COLOR_INDEX_FOREGROUND]);
     }
 
-    private static String fontSource(Typeface typeface) {
-        ShadowTypeface shadow = Shadow.extract(typeface);
-        return shadow.getFontDescription().getFamilyName();
+    private void assertFontAsset(String name) throws Exception {
+        try (InputStream data = context.getAssets().open("appearance/fonts/" + name)) {
+            assertEquals(12, data.readNBytes(12).length);
+        }
     }
 }

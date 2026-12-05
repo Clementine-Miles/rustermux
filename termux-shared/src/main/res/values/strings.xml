@@ -2,80 +2,23 @@
 
 <resources>
 
-    <string name="msg_directory_absolute_path">%1$s Directory Absolute Path: \"%2$s\"</string>
-
-
-
-    <!-- PackageUtils -->
-
-
-
-    <!-- PermissionUtils -->
-    <string name="message_sudo_please_grant_permissions">Please grant requested permission(s)</string>
+    <!-- Platform permissions -->
     <string name="error_failed_to_request_permissions">Failed to request permissions with request code %1$d: %2$s</string>
     <string name="error_attempted_to_check_for_permissions_not_requested">Attempted to check for permissions that have not been requested in app manifest: %1$s</string>
     <string name="error_attempted_to_ask_for_permissions_not_requested">Attempted to ask for permissions that have not been requested in app manifest: %1$s</string>
-    <string name="msg_requires_dump_and_package_usage_stats_permissions">Requires `DUMP` and `PACKAGE_USAGE_STATS` permission</string>
     <string name="error_display_over_other_apps_permission_not_granted">%1$s requires
         \"Display over other apps\" permission to start activities and services from background on Android >= 10.
         Grants it from Android Settings -> Apps -> %1$s -> Advanced -> Draw over other apps.
         The permission name may be different on different devices, like on Xiaomi, its called
         \"Display pop-up windows while running in the background\", check https://dontkillmyapp.com
         for device specific issues.</string>
+    <string name="msg_storage_permission_not_granted">The storage permission not granted.</string>
 
-
-
-    <!-- Diagnostics -->
+    <!-- Crash notifications -->
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_crash_title">Rustermux stopped unexpectedly</string>
-    <string name="diagnostics_version_unknown">Unknown</string>
-    <string name="diagnostics_information">Rustermux %1$s\nAndroid SDK %2$d\nSupported ABIs: %3$s</string>
-    <string name="diagnostics_no_crash">No recent crash diagnostics are saved.</string>
 
-    <!-- ShareUtils -->
-    <string name="title_share_with">Share With</string>
-    <string name="title_open_url_with">Open URL With</string>
-    <string name="msg_storage_permission_not_granted">The storage permission not granted.</string>
-    <string name="msg_file_saved_successfully">The %1$s file saved successfully at \"%2$s\"</string>
-
-
-
-    <!-- Shell -->
-    <string name="error_sending_sigkill_to_process">Sending SIGKILL to process on user request or because android is killing the execution service</string>
-    <string name="error_executable_unset">Executable not set \"%1$s\" for shell command</string>
-    <string name="error_failed_to_execute_termux_session_command">Failed to execute \"%1$s\" termux session command</string>
-    <string name="error_failed_to_execute_app_shell_command">Failed to execute \"%1$s\" app shell command</string>
-    <string name="error_exception_received_while_executing_termux_session_command">Exception received while to executing \"%1$s\" termux session command.\nException: %2$s</string>
-    <string name="error_exception_received_while_executing_app_shell_command">Exception received while to executing \"%1$s\" app shell command.\nException: %2$s</string>
-
-
-
-    <!-- Miscellaneous -->
-    <string name="action_yes">Yes</string>
-    <string name="action_no">No</string>
-    <string name="action_copy">Copy</string>
-    <string name="action_share">Share</string>
-    <string name="action_cancel">Cancel</string>
-    <string name="action_save_to_file">Save To File</string>
-
-    <string name="msg_storage_permission_granted_on_request">The storage permission granted by user on request</string>
-    <string name="msg_storage_permission_not_granted_on_request">The storage permission not granted by user on request</string>
-
-
-
-    <!-- Launcher Icons -->
-    <string name="action_enable_launcher_icon">Enable Launcher Icon</string>
-    <string name="action_disable_launcher_icon">Disable Launcher Icon</string>
-    <string name="msg_enabling_launcher_icon">Enabling %1$s app launcher icon</string>
-    <string name="msg_disabling_launcher_icon">Disabling %1$s app launcher icon</string>
-    <string name="setting_launcher_icon_title">Launcher Icon Enabled</string>
-    <string name="setting_launcher_icon_enabled_off">Launcher Icon will be disabled.</string>
-    <string name="setting_launcher_icon_enabled_on">Launcher Icon will be enabled. (Default)</string>
-
-
-
-    <!-- Log Level -->
-    <string name="log_level_title">Log Level</string>
+    <!-- Log levels -->
     <string name="log_level_off">Off</string>
     <string name="log_level_normal">Normal</string>
     <string name="log_level_debug">Debug</string>

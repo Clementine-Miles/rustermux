@@ -32,6 +32,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
@@ -41,6 +45,8 @@ import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR
 final class TermuxInstaller {
 
     private static final String LOG_TAG = "TermuxInstaller";
+    private static final ThreadPoolExecutor STORAGE_SETUP = new ThreadPoolExecutor(0, 1, 15,
+        TimeUnit.SECONDS, new SynchronousQueue<>(), task -> new Thread(task, "Termux-storage"));
     enum BootstrapState { UNAVAILABLE, INSTALLING, READY, FAILED }
 
     // Main-thread state. The worker retains only the application context.
@@ -147,32 +153,39 @@ final class TermuxInstaller {
     }
 
     static void setupStorageSymlinks(final Context context) {
+        Context app = context.getApplicationContext();
+        try {
+            STORAGE_SETUP.execute(() -> updateStorageSymlinks(app));
+        } catch (RejectedExecutionException alreadyRunning) {
+            Logger.logDebug("termux-storage", "Storage links are already being configured.");
+        }
+    }
+
+    private static void updateStorageSymlinks(Context context) {
         final String LOG_TAG = "termux-storage";
         final String title = context.getString(R.string.storage_links_error);
 
         Logger.logInfo(LOG_TAG, "Setting up storage symlinks.");
 
-        new Thread(() -> {
-            try {
-                Map<String, Path> links = new LinkedHashMap<>();
-                links.put("shared", Environment.getExternalStorageDirectory().toPath());
-                links.put("documents", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).toPath());
-                links.put("downloads", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).toPath());
-                links.put("dcim", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).toPath());
-                links.put("pictures", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).toPath());
-                links.put("music", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).toPath());
-                links.put("movies", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES).toPath());
-                links.put("podcasts", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PODCASTS).toPath());
-                links.put("audiobooks", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_AUDIOBOOKS).toPath());
-                addStorageVolumeLinks(links, "external-", context.getExternalFilesDirs(null));
-                addStorageVolumeLinks(links, "media-", context.getExternalMediaDirs());
-                StorageLinks.update(TermuxConstants.TERMUX_STORAGE_HOME_DIR.toPath(), links);
-                Logger.logInfo(LOG_TAG, "Storage symlinks created successfully.");
-            } catch (IOException | SecurityException e) {
-                Logger.logErrorAndShowToast(context, LOG_TAG, DiagnosticText.sanitize(e.getMessage()));
-                TermuxCrashUtils.showFailure(context, title, title, e);
-            }
-        }, "Termux-storage").start();
+        try {
+            Map<String, Path> links = new LinkedHashMap<>();
+            links.put("shared", Environment.getExternalStorageDirectory().toPath());
+            links.put("documents", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).toPath());
+            links.put("downloads", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).toPath());
+            links.put("dcim", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).toPath());
+            links.put("pictures", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).toPath());
+            links.put("music", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).toPath());
+            links.put("movies", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES).toPath());
+            links.put("podcasts", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PODCASTS).toPath());
+            links.put("audiobooks", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_AUDIOBOOKS).toPath());
+            addStorageVolumeLinks(links, "external-", context.getExternalFilesDirs(null));
+            addStorageVolumeLinks(links, "media-", context.getExternalMediaDirs());
+            StorageLinks.update(TermuxConstants.TERMUX_STORAGE_HOME_DIR.toPath(), links);
+            Logger.logInfo(LOG_TAG, "Storage symlinks created successfully.");
+        } catch (IOException | SecurityException e) {
+            Logger.logError(LOG_TAG, DiagnosticText.sanitize(e.getMessage()));
+            TermuxCrashUtils.showFailure(context, title, title, e);
+        }
     }
 
     private static void addStorageVolumeLinks(Map<String, Path> links, String prefix, File[] directories) {

@@ -4,13 +4,11 @@ import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.util.AtomicFile;
 
 import com.termux.shared.R;
-import com.termux.shared.diagnostics.DiagnosticActivity;
 import com.termux.shared.diagnostics.DiagnosticText;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
@@ -89,7 +87,7 @@ public final class TermuxCrashUtils {
         Context app = context.getApplicationContext();
         new Thread(() -> {
             if (readLastCrash(app) != null) {
-                notify(app, app.getString(R.string.diagnostics_crash_title), null);
+                notify(app, app.getString(R.string.diagnostics_crash_title));
             }
         }, "check-crash-diagnostics").start();
     }
@@ -97,10 +95,11 @@ public final class TermuxCrashUtils {
     public static void showFailure(Context context, String title, String summary, Throwable cause) {
         String details = DiagnosticText.sanitize(summary);
         if (cause != null) details += "\n\n" + DiagnosticText.describe(cause);
-        notify(context, title, details);
+        Logger.logErrorPrivateExtended(LOG_TAG, DiagnosticText.sanitize(details));
+        notify(context, title);
     }
 
-    private static void notify(Context context, String title, String details) {
+    private static void notify(Context context, String title) {
         if (!TermuxConfig.get(context).snapshot().get(ConfigKeys.CRASH_NOTIFICATIONS)
             || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return;
@@ -111,13 +110,9 @@ public final class TermuxCrashUtils {
         try {
             manager.createNotificationChannel(new NotificationChannel(channel,
                 context.getString(R.string.diagnostics_title), NotificationManager.IMPORTANCE_DEFAULT));
-            PendingIntent open = PendingIntent.getActivity(context, NOTIFICATION_ID,
-                DiagnosticActivity.intent(context, details), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             manager.notify(NOTIFICATION_TAG, NOTIFICATION_ID, new Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_error_notification)
                 .setContentTitle(title)
-                .setContentIntent(open)
-                .setAutoCancel(true)
                 .build());
         } catch (SecurityException ignored) {
             // Android may revoke notification permission after the check.

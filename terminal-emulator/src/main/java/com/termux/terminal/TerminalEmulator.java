@@ -1,7 +1,11 @@
 package com.termux.terminal;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Stack;
@@ -372,6 +376,36 @@ public final class TerminalEmulator {
 
     public TerminalBuffer getScreen() {
         return mScreen;
+    }
+
+    TerminalViewport snapshotViewport(String sessionId, long generation, int topRow, int rowCount) {
+        if (rowCount < 0) throw new IllegalArgumentException("Negative viewport row count");
+        int history = mScreen.getActiveTranscriptRows();
+        int start = Math.min(mRows, Math.max(-history, topRow));
+        int count = Math.min(rowCount, Math.min(mRows, mRows - start));
+
+        List<TerminalViewport.Row> rows = new ArrayList<>(count);
+        Map<Integer, TerminalViewport.SixelImage> images = new LinkedHashMap<>();
+        TerminalViewport.Row blank = null;
+        for (int i = 0; i < count; i++) {
+            TerminalViewport.Row row = mScreen.snapshotRow(start + i);
+            if (row == null) {
+                if (blank == null) blank = TerminalViewport.Row.blank(mColumns);
+                row = blank;
+            }
+            rows.add(row);
+            for (int column = 0; column < mColumns; column++) {
+                int imageId = TextStyle.getTerminalBitmapNum(row.styleAt(column));
+                if (imageId >= 0) images.computeIfAbsent(imageId, mScreen::snapshotImage);
+            }
+        }
+
+        List<Integer> palette = new ArrayList<>(mColors.mCurrentColors.length);
+        for (int color : mColors.mCurrentColors) palette.add(color);
+        return new TerminalViewport(sessionId, generation, start, mColumns, mRows, history,
+            mCellWidthPixels, mCellHeightPixels, isAlternateBufferActive(), isReverseVideo(),
+            new TerminalViewport.Cursor(mCursorCol, mCursorRow, mCursorStyle, shouldCursorBeVisible()),
+            palette, TerminalColors.COLOR_SCHEME.selectionColor(), rows, List.copyOf(images.values()));
     }
 
     public boolean isAlternateBufferActive() {
@@ -2658,6 +2692,10 @@ public final class TerminalEmulator {
 
     /** If DECSET 2004 is set, prefix paste with "\033[200~" and suffix with "\033[201~". */
     public void paste(String text) {
+        mSession.write(formatPaste(text));
+    }
+
+    String formatPaste(String text) {
         // First: Always remove escape key and C1 control characters [0x80,0x9F]:
         text = text.replaceAll("(\u001B|[\u0080-\u009F])", "");
         // Second: Replace all newlines (\n) or CRLF (\r\n) with carriage returns (\r).
@@ -2665,7 +2703,7 @@ public final class TerminalEmulator {
 
         // Queue a bracketed paste as one write, so its delimiters stay paired.
         boolean bracketed = isDecsetInternalBitSet(DECSET_BIT_BRACKETED_PASTE_MODE);
-        mSession.write(bracketed ? "\033[200~" + text + "\033[201~" : text);
+        return bracketed ? "\033[200~" + text + "\033[201~" : text;
     }
 
     /** http://www.vt100.net/docs/vt510-rm/DECSC */

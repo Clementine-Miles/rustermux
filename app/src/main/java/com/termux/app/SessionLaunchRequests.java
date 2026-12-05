@@ -1,80 +1,45 @@
 package com.termux.app;
 
-import com.termux.shared.shell.command.ExecutionRequest;
 import com.termux.shared.shell.command.ExecutionRequest.Environment;
-import com.termux.shared.shell.command.ExecutionRequest.Interaction;
-import com.termux.shared.shell.command.ExecutionRequest.Privilege;
 
 import java.util.ArrayDeque;
 import java.util.Iterator;
-import java.util.Map;
+import java.util.Objects;
 
-/** FIFO shell requests, with bypass allowed only while Userland is waiting for Bootstrap. */
+/** Bounded ordinary shell requests owned by the Service on the main looper. */
 final class SessionLaunchRequests {
-    private static ExecutionRequest ordinaryShell(Environment environment) {
-        return new ExecutionRequest(Interaction.PTY, environment, Privilege.APPLICATION, null, null, null, Map.of());
-    }
+    private final ArrayDeque<Environment> pending = new ArrayDeque<>();
 
-    private final ArrayDeque<ExecutionRequest> pending = new ArrayDeque<>();
-    private boolean initial;
-
-    SessionLaunchRequests(boolean initial, String[] saved) {
-        this.initial = initial;
-        if (saved != null) {
-            for (String profile : saved) {
-                try {
-                    add(Environment.valueOf(profile));
-                } catch (IllegalArgumentException ignored) {
-                    // The saved profile may have been removed in a later version.
-                }
-            }
-        }
-    }
-
-    boolean add(Environment profile) {
+    boolean add(Environment environment) {
+        Objects.requireNonNull(environment);
         if (pending.size() >= TermuxService.MAX_SESSIONS) return false;
-        pending.addLast(ordinaryShell(profile));
+        pending.addLast(environment);
         return true;
     }
 
-    ExecutionRequest poll(boolean alreadyHasSessions, boolean bootstrapReady) {
-        if (alreadyHasSessions) initial = false;
-        Iterator<ExecutionRequest> requests = pending.iterator();
+    Environment poll(boolean bootstrapReady) {
+        Iterator<Environment> requests = pending.iterator();
         while (requests.hasNext()) {
-            ExecutionRequest request = requests.next();
-            if (bootstrapReady || !request.requiresBootstrap()) {
+            Environment environment = requests.next();
+            if (bootstrapReady || environment == Environment.ANDROID) {
                 requests.remove();
-                // Keep the ordinary startup request if an independent request bypassed it.
-                if (bootstrapReady || pending.isEmpty()) initial = false;
-                return request;
+                return environment;
             }
-        }
-        if (bootstrapReady && initial) {
-            initial = false;
-            return ordinaryShell(Environment.USERLAND);
         }
         return null;
     }
 
-    boolean needsBootstrap() {
-        return initial || pending.stream().anyMatch(ExecutionRequest::requiresBootstrap);
-    }
-
-    void bootstrapFailed() {
-        initial = false;
-        pending.removeIf(ExecutionRequest::requiresBootstrap);
+    int bootstrapFailed() {
+        int before = pending.size();
+        pending.removeIf(environment -> environment == Environment.USERLAND);
+        return before - pending.size();
     }
 
     void clear() {
         pending.clear();
-        initial = false;
     }
 
-    boolean hasInitial() {
-        return initial;
-    }
-
-    String[] savedRequests() {
-        return pending.stream().map(request -> request.profile.name()).toArray(String[]::new);
+    int size() {
+        return pending.size();
     }
 }

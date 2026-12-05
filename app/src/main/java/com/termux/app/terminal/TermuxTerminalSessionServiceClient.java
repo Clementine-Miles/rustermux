@@ -3,36 +3,26 @@ package com.termux.app.terminal;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.termux.R;
 import com.termux.app.TermuxService;
 import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalSessionClient;
 
-/** Persistent PTY client. UI callbacks are optional while the terminal service is running. */
-public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSessionClientBase {
-
+/** Routes terminal model callbacks to the process-independent session API. */
+public final class TermuxTerminalSessionServiceClient implements TerminalSessionClient {
     private final TermuxService service;
-    @Nullable private TermuxTerminalSessionActivityClient observer;
 
     public TermuxTerminalSessionServiceClient(TermuxService service) {
         this.service = service;
     }
 
-    public void setObserver(@Nullable TermuxTerminalSessionActivityClient observer) {
-        TermuxTerminalSessionActivityClient previous = this.observer;
-        this.observer = observer;
-        if (previous != null && previous != observer) previous.revokeOsc52ClipboardRequest();
-    }
-
     @Override
     public void onSessionFinished(@NonNull TerminalSession session) {
-        if (observer != null) observer.revokeOsc52ClipboardRequest(session);
         service.onTerminalProcessFinished(session);
     }
 
     @Override
     public void onSessionTransportClosed(@NonNull TerminalSession session) {
-        if (observer != null) observer.revokeOsc52ClipboardRequest(session);
         service.onTerminalTransportClosed(session);
     }
 
@@ -43,51 +33,70 @@ public final class TermuxTerminalSessionServiceClient extends TermuxTerminalSess
 
     @Override
     public void onTextChanged(@NonNull TerminalSession session) {
-        if (observer != null) observer.onTextChanged(session);
+        service.onTerminalViewportChanged(session);
     }
 
     @Override
     public void onTitleChanged(@NonNull TerminalSession session) {
-        if (observer != null) observer.onTitleChanged(session);
-    }
-
-    @Override
-    public boolean acceptsOsc52ClipboardRequest(TerminalSession session) {
-        return observer != null && observer.acceptsOsc52ClipboardRequest(session);
-    }
-
-    @Override
-    public void onOsc52ClipboardRequest(TerminalSession session, String text) {
-        if (observer != null) observer.onOsc52ClipboardRequest(session, text);
-    }
-
-    @Override
-    public void onCopyTextToClipboard(@NonNull TerminalSession session, String text) {
-        if (observer != null) observer.onCopyTextToClipboard(session, text);
-    }
-
-    @Override
-    public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
-        if (observer != null) observer.onPasteTextFromClipboard(session);
+        service.onTerminalEvent(TermuxService.SessionEventKind.TITLE_CHANGED, session);
     }
 
     @Override
     public void onInputRejected(@NonNull TerminalSession session) {
-        Logger.showToast(service, service.getString(R.string.terminal_input_queue_full), false);
+        service.onTerminalEvent(TermuxService.SessionEventKind.INPUT_REJECTED, session);
     }
 
     @Override
     public void onBell(@NonNull TerminalSession session) {
-        if (observer != null) observer.onBell(session);
+        service.onTerminalEvent(TermuxService.SessionEventKind.BELL, session);
     }
 
     @Override
     public void onColorsChanged(@NonNull TerminalSession session) {
-        if (observer != null) observer.onColorsChanged(session);
+        service.onTerminalViewportChanged(session);
     }
 
     @Override
-    public void onTerminalCursorStateChange(boolean enabled) {
-        if (observer != null) observer.onTerminalCursorStateChange(enabled);
+    public void onCopyTextToClipboard(@NonNull TerminalSession session, String text) {}
+
+    @Override
+    public void onPasteTextFromClipboard(@Nullable TerminalSession session) {}
+
+    @Override
+    public void onTerminalCursorStateChange(boolean state) {}
+
+    @Override
+    public void logError(String tag, String message) {
+        Logger.logError(tag, message);
+    }
+
+    @Override
+    public void logWarn(String tag, String message) {
+        Logger.logWarn(tag, message);
+    }
+
+    @Override
+    public void logInfo(String tag, String message) {
+        Logger.logInfo(tag, message);
+    }
+
+    @Override
+    public void logDebug(String tag, String message) {
+        Logger.logDebug(tag, message);
+    }
+
+    @Override
+    public void logVerbose(String tag, String message) {
+        Logger.logVerbose(tag, message);
+    }
+
+    @Override
+    public void logStackTraceWithMessage(String tag, String message, Exception error) {
+        Logger.logStackTraceWithMessage(tag, message, error);
+    }
+
+    @Override
+    public void logStackTrace(String tag, Exception error) {
+        Logger.logStackTrace(tag, error);
     }
 }
