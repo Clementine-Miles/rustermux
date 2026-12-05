@@ -18,7 +18,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::{Instant, timeout_at};
 
-pub use protocol::Reply;
+pub use protocol::{MAX_OUTPUT_BYTES, Reply};
 
 const MAX_CLIENTS: usize = 4;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -33,8 +33,7 @@ struct Workers {
 }
 
 fn workers() -> io::Result<&'static Workers> {
-    // A listener restart must neither add blocking workers nor wait for a
-    // framework call that already owns one. The runtime lasts for the process.
+    // Listener generations share the process runtime and its blocking worker limit.
     static WORKERS: OnceLock<io::Result<Workers>> = OnceLock::new();
     WORKERS
         .get_or_init(|| {
@@ -240,8 +239,7 @@ async fn handle(
     let _ = timeout_at(deadline, async {
         let reply = match read_request(&mut stream).await {
             Ok(command) => {
-                // Share the same admission permit between transport and dispatcher.
-                // Dropping the task's JoinHandle does not cancel a started Binder call.
+                // The dispatcher holds the same admission permit until its Binder call returns.
                 if Instant::now() >= deadline {
                     return;
                 }

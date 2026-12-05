@@ -126,7 +126,7 @@ public final class TermuxConfig {
         publish(load(false, true));
     }
 
-    /** Synchronous host-test entry point. UI callers use reloadAsync. */
+    /** Synchronous entry point for host tests. Runtime reloads use {@link #reloadAsync}. */
     public synchronized boolean reload() {
         return publish(load(false, false)).succeeded();
     }
@@ -166,7 +166,7 @@ public final class TermuxConfig {
         execute(() -> load(true, false), completion);
     }
 
-    /** Commits a UI edit only if that key is unchanged since the originating snapshot. */
+    /** Commits an edit only if that key is unchanged since the originating snapshot. */
     public <T> void setAsync(ConfigKeys.Key<T> key, T expected, T value, Consumer<Update> completion) {
         execute(() -> write(key, Objects.requireNonNull(expected), value), completion);
     }
@@ -202,7 +202,7 @@ public final class TermuxConfig {
         });
     }
 
-    /** Operation completion describes that I/O. A newer publication can already be visible. */
+    /** Tests whether an operation's snapshot is still the current publication. */
     public boolean isCurrent(Update operation) {
         return state() == operation;
     }
@@ -220,7 +220,7 @@ public final class TermuxConfig {
         return latestIo = new Publication(latestIo.sequence + 1, new Update(snapshot, diagnostic, generation, succeeded));
     }
 
-    /** Synchronous test entry point. UI callers use setAsync. */
+    /** Synchronous entry point for host tests. Runtime edits use {@link #setAsync}. */
     public synchronized <T> boolean set(ConfigKeys.Key<T> key, T value) {
         return publish(write(key, null, value)).succeeded();
     }

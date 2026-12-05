@@ -16,8 +16,8 @@ import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.file.TermuxFileUtils;
 import com.termux.shared.termux.settings.config.ConfigKeys;
 import com.termux.shared.termux.settings.config.TermuxConfig;
-import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
+import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
 public class TermuxApplication extends Application {
 
@@ -25,15 +25,13 @@ public class TermuxApplication extends Application {
     private boolean reloadRunning;
     private boolean reloadAgain;
 
+    @Override
     public void onCreate() {
         super.onCreate();
 
         Context context = getApplicationContext();
 
-        // Set crash handler for the app
         TermuxCrashUtils.setDefaultCrashHandler(this);
-
-        // Set log config for the app
         setLogConfig(context);
 
         Logger.logDebug("Starting Application");
@@ -41,31 +39,27 @@ public class TermuxApplication extends Application {
 
         configureReload(context);
         TermuxCrashUtils.notifyLastCrash(context);
+        initializeUserland(context);
+    }
 
-        // Check and create termux files directory. If failed to access it like in case of secondary
-        // user or external sd card installation, then don't run files directory related code
+    private void initializeUserland(Context context) {
+        // Secondary-user and external-storage installations may lack access to the Userland paths.
         Error error = TermuxFileUtils.isTermuxFilesDirectoryAccessible(this, true, true);
-        boolean isTermuxFilesDirectoryAccessible = error == null;
-        if (isTermuxFilesDirectoryAccessible) {
-            Logger.logInfo(LOG_TAG, "Termux files directory is accessible");
-
-            error = TermuxFileUtils.isAppsTermuxAppDirectoryAccessible(true, true);
-            if (error != null) {
-                Logger.logErrorExtended(LOG_TAG, "Create apps/termux-app directory failed\n" + error);
-                return;
-            }
-
-            TermuxApiCommands.install(context);
-
-            // Setup termux-am-socket server
-            TermuxAmSocketServer.setupTermuxAmSocketServer(context);
-        } else {
+        if (error != null) {
             Logger.logErrorExtended(LOG_TAG, "Termux files directory is not accessible\n" + error);
+            return;
+        }
+        Logger.logInfo(LOG_TAG, "Termux files directory is accessible");
+
+        error = TermuxFileUtils.isAppsTermuxAppDirectoryAccessible(true, true);
+        if (error != null) {
+            Logger.logErrorExtended(LOG_TAG, "Create apps/termux-app directory failed\n" + error);
+            return;
         }
 
-        if (isTermuxFilesDirectoryAccessible) {
-            TermuxShellEnvironment.writeEnvironmentToFile(this);
-        }
+        TermuxApiCommands.install(context);
+        TermuxAmSocketServer.setupTermuxAmSocketServer(context);
+        TermuxShellEnvironment.writeEnvironmentToFile(this);
     }
 
     private void configureReload(Context context) {
@@ -109,9 +103,6 @@ public class TermuxApplication extends Application {
 
     public static void setLogConfig(Context context) {
         Logger.setDefaultLogTag(TermuxConstants.TERMUX_APP_NAME);
-
-        // Apply the configured log level without writing the configuration.
         Logger.setLogLevel(null, TermuxConfig.get(context).snapshot().get(ConfigKeys.LOG_LEVEL));
     }
-
 }

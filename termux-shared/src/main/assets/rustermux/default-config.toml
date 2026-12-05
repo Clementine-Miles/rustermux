@@ -1,6 +1,6 @@
 # Rustermux configuration. Edit this file, then run termux-reload-settings.
-# Missing keys inherit the bundled defaults. An invalid file keeps the last
-# applied configuration until the error shown in Settings is corrected.
+# Missing keys inherit the built-in defaults. Invalid edits report a diagnostic
+# and leave the last valid configuration in use when available.
 version = 1
 
 [terminal]
@@ -13,7 +13,7 @@ margin-vertical = 0
 working-directory = "~" # New sessions only.
 tmp-cleanup-days = 3 # -1 keeps all files, 0 clears TMPDIR, positive values remove old files on exit.
 open-link-on-tap = false
-osc52-clipboard = "disabled" # Set to "confirm" to review terminal-originated clipboard writes.
+osc52-clipboard = "disabled" # The "confirm" policy requires a frontend that can ask the user.
 am-socket = true # Restart the app process after changing the server setting.
 
 [fonts]

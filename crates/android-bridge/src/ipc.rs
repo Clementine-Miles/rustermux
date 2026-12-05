@@ -1,4 +1,4 @@
-use ipc_core::{AmServer, Dispatcher, Reply};
+use ipc_core::{AmServer, Dispatcher, MAX_OUTPUT_BYTES, Reply};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JValue};
 use jni::{JNIEnv, JavaVM};
 use rustix::io::Errno;
@@ -7,10 +7,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const STREAM_LIMIT: usize = 256 * 1024;
 const FAILED: i32 = -Errno::IO.raw_os_error();
 const INVALID: i32 = -Errno::INVAL.raw_os_error();
 const BUSY: i32 = -Errno::BUSY.raw_os_error();
+const DISPATCH_FAILURE: &str = "Activity Manager dispatch failed";
 
 enum Listener {
     Stopped,
@@ -163,15 +163,8 @@ fn path(env: &mut JNIEnv<'_>, input: JByteArray<'_>) -> Option<String> {
 }
 
 fn dispatch(vm: &JavaVM, object: &GlobalRef, request: &str, uid: u32, id: u64) -> Reply {
-    fn failure() -> Reply {
-        Reply {
-            status: 1,
-            stdout: Vec::new(),
-            stderr: b"Activity Manager dispatch failed".to_vec(),
-        }
-    }
     let Ok(mut env) = vm.attach_current_thread() else {
-        return failure();
+        return Reply::failure(DISPATCH_FAILURE);
     };
     let result = env.with_local_frame(12, |env| {
         let data = env.byte_array_from_slice(request.as_bytes())?;
@@ -192,8 +185,8 @@ fn dispatch(vm: &JavaVM, object: &GlobalRef, request: &str, uid: u32, id: u64) -
             return Ok(None);
         }
         let status = read_field(env, &reply, 0, 4)?;
-        let stdout = read_field(env, &reply, 1, STREAM_LIMIT)?;
-        let stderr = read_field(env, &reply, 2, STREAM_LIMIT)?;
+        let stdout = read_field(env, &reply, 1, MAX_OUTPUT_BYTES)?;
+        let stderr = read_field(env, &reply, 2, MAX_OUTPUT_BYTES)?;
         let (Some(status), Some(stdout), Some(stderr)) = (status, stdout, stderr) else {
             return Ok(None);
         };
@@ -209,7 +202,7 @@ fn dispatch(vm: &JavaVM, object: &GlobalRef, request: &str, uid: u32, id: u64) -
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_clear();
             }
-            failure()
+            Reply::failure(DISPATCH_FAILURE)
         }
     }
 }

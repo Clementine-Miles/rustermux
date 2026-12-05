@@ -12,7 +12,7 @@ import static org.junit.Assert.assertTrue;
 public class SessionLaunchRequestsTest {
     @Test
     public void newServiceHasNoImplicitRequests() {
-        SessionLaunchRequests launch = new SessionLaunchRequests();
+        SessionLaunchRequests launch = new SessionLaunchRequests(1);
         assertEquals(0, launch.size());
         assertNull(launch.poll(false));
         assertNull(launch.poll(true));
@@ -20,7 +20,7 @@ public class SessionLaunchRequestsTest {
 
     @Test
     public void nativeShellBypassesBlockedUserland() {
-        SessionLaunchRequests launch = new SessionLaunchRequests();
+        SessionLaunchRequests launch = new SessionLaunchRequests(4);
         launch.add(Environment.USERLAND);
         launch.add(Environment.ANDROID);
         launch.add(Environment.USERLAND);
@@ -36,7 +36,7 @@ public class SessionLaunchRequestsTest {
 
     @Test
     public void failureDropsOnlyUserlandAndCancellationEmptiesTheQueue() {
-        SessionLaunchRequests launch = new SessionLaunchRequests();
+        SessionLaunchRequests launch = new SessionLaunchRequests(3);
         launch.add(Environment.USERLAND);
         launch.add(Environment.ANDROID);
         launch.add(Environment.USERLAND);
@@ -52,13 +52,12 @@ public class SessionLaunchRequestsTest {
 
     @Test
     public void pendingRequestsHaveABoundedAdmissionLimit() {
-        SessionLaunchRequests launch = new SessionLaunchRequests();
-        for (int i = 0; i < TermuxService.MAX_SESSIONS; i++) {
-            assertTrue(launch.add(Environment.USERLAND));
-        }
+        SessionLaunchRequests launch = new SessionLaunchRequests(2);
+        assertTrue(launch.add(Environment.USERLAND));
+        assertTrue(launch.add(Environment.USERLAND));
         assertFalse(launch.add(Environment.ANDROID));
         assertEquals(Environment.USERLAND, launch.poll(true));
         assertTrue(launch.add(Environment.ANDROID));
-        assertEquals(TermuxService.MAX_SESSIONS, launch.size());
+        assertEquals(2, launch.size());
     }
 }

@@ -6,13 +6,18 @@ import java.util.ArrayDeque;
 import java.util.Iterator;
 import java.util.Objects;
 
-/** Bounded ordinary shell requests owned by the Service on the main looper. */
+/** Bounded ordinary shell requests. The caller supplies the admission limit. */
 final class SessionLaunchRequests {
     private final ArrayDeque<Environment> pending = new ArrayDeque<>();
+    private final int capacity;
+
+    SessionLaunchRequests(int capacity) {
+        this.capacity = capacity;
+    }
 
     boolean add(Environment environment) {
         Objects.requireNonNull(environment);
-        if (pending.size() >= TermuxService.MAX_SESSIONS) return false;
+        if (pending.size() >= capacity) return false;
         pending.addLast(environment);
         return true;
     }

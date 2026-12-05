@@ -2,6 +2,7 @@ use crate::document::MAX_BYTES;
 
 use rustix::fs::{self, AtFlags, CWD, FlockOperation, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -36,14 +37,12 @@ pub fn read_config(home: &Path) -> io::Result<Option<String>> {
 pub fn initialize_config(home: &Path, source: &str) -> io::Result<Initialization> {
     validate_size(source.len())?;
     let directory = open_config_directory(home, true)?;
-    with_lock(&directory, |lock| {
-        if let Some(current) = optional(read_file(&directory, CONFIG))? {
+    with_lock(&directory, |writer| {
+        if let Some(current) = optional(writer.read())? {
             return Ok(Initialization::Existing(current));
         }
 
-        let temporary = write_temporary(&directory, source)?;
-        require_same_entry(&directory, LOCK, lock)?;
-        require_same_entry(&directory, &temporary.name, &temporary.file)?;
+        let temporary = writer.stage(&directory, source)?;
         match fs::renameat_with(
             &directory,
             temporary.name.as_str(),
@@ -55,7 +54,7 @@ pub fn initialize_config(home: &Path, source: &str) -> io::Result<Initialization
                 sync_directory(&directory);
                 Ok(Initialization::Installed)
             }
-            Err(Errno::EXIST) => Ok(Initialization::Existing(read_file(&directory, CONFIG)?)),
+            Err(Errno::EXIST) => Ok(Initialization::Existing(writer.read()?)),
             Err(problem) => Err(problem.into()),
         }
     })
@@ -68,12 +67,7 @@ pub fn with_config_writer<T, E: From<io::Error>>(
     operation: impl FnOnce(ConfigWriter<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let directory = open_config_directory(home, false)?;
-    with_lock(&directory, |lock| {
-        operation(ConfigWriter {
-            directory: &directory,
-            lock,
-        })
-    })
+    with_lock(&directory, operation)
 }
 
 pub struct ConfigWriter<'a> {
@@ -90,22 +84,28 @@ impl ConfigWriter<'_> {
         validate_size(expected.len())?;
         validate_size(source.len())?;
         if expected == source {
-            return require_unchanged(self.directory, expected);
+            return self.verify_source(expected);
         }
 
-        let temporary = write_temporary(self.directory, source)?;
+        let temporary = self.stage(self.directory, source)?;
+        self.verify_source(expected)?;
+        temporary.replace(CONFIG)
+    }
+
+    fn stage<'a>(&self, directory: &'a File, source: &str) -> io::Result<TemporaryFile<'a>> {
+        let temporary = write_temporary(directory, source)?;
         require_same_entry(self.directory, LOCK, self.lock)?;
-        require_same_entry(self.directory, &temporary.name, &temporary.file)?;
-        // Independent editors may ignore the advisory lock. This check narrows their race
-        // window, but does not make rename an atomic compare-and-swap with arbitrary writers.
-        require_unchanged(self.directory, expected)?;
-        fs::renameat(
-            self.directory,
-            temporary.name.as_str(),
-            self.directory,
-            CONFIG,
-        )?;
-        sync_directory(self.directory);
+        require_same_entry(directory, &temporary.name, &temporary.file)?;
+        Ok(temporary)
+    }
+
+    fn verify_source(&self, expected: &str) -> io::Result<()> {
+        // Independent editors can ignore the advisory lock and write after this check.
+        if optional(self.read())?.as_deref() != Some(expected) {
+            return Err(io::Error::other(
+                "The file changed while saving. Reload it and try again.",
+            ));
+        }
         Ok(())
     }
 }
@@ -119,25 +119,21 @@ pub fn write_checkpoint(home: &Path, path: &Path, source: &str) -> io::Result<()
     validate_size(source.len())?;
     let config = open_config_directory(home, false)?;
     let (directory, name) = open_parent(path)?;
-    with_lock(&config, |lock| {
-        require_unchanged(&config, source)?;
+    with_lock(&config, |writer| {
+        writer.verify_source(source)?;
         if let Some(previous) = optional(open_file(&directory, name, OFlags::RDONLY))?
             && read_text(previous).is_ok_and(|old| old == source)
         {
             return Ok(());
         }
 
-        let temporary = write_temporary(&directory, source)?;
-        require_same_entry(&config, LOCK, lock)?;
-        require_same_entry(&directory, &temporary.name, &temporary.file)?;
-        require_unchanged(&config, source)?;
-        fs::renameat(&directory, temporary.name.as_str(), &directory, name)?;
-        sync_directory(&directory);
-        Ok(())
+        let temporary = writer.stage(&directory, source)?;
+        writer.verify_source(source)?;
+        temporary.replace(name)
     })
 }
 
-/// Resolve a custom font as the Java UI does, then validate the same descriptor that is read.
+/// Resolve a custom font within the Termux home and validate the opened descriptor.
 pub fn validate_font(home: &Path, font: &str) -> io::Result<PathBuf> {
     fn check(home: &Path, font: &str) -> io::Result<PathBuf> {
         let path = if font == "~" {
@@ -196,7 +192,7 @@ pub fn validate_font(home: &Path, font: &str) -> io::Result<PathBuf> {
     })
 }
 
-fn open_parent(path: &Path) -> io::Result<(File, &std::ffi::OsStr)> {
+fn open_parent(path: &Path) -> io::Result<(File, &OsStr)> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -222,11 +218,7 @@ fn open_config_directory(home: &Path, create: bool) -> io::Result<File> {
     open_directory(&config, "rustermux", create)
 }
 
-fn open_directory(
-    parent: &File,
-    name: impl AsRef<std::ffi::OsStr>,
-    create: bool,
-) -> io::Result<File> {
+fn open_directory(parent: &File, name: impl AsRef<OsStr>, create: bool) -> io::Result<File> {
     let name = name.as_ref();
     let descriptor = match fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty()) {
         Err(Errno::NOENT) if create => {
@@ -248,11 +240,7 @@ fn open_directory(
     }
 }
 
-fn open_file(
-    directory: &File,
-    name: impl AsRef<std::ffi::OsStr>,
-    flags: OFlags,
-) -> io::Result<File> {
+fn open_file(directory: &File, name: impl AsRef<OsStr>, flags: OFlags) -> io::Result<File> {
     let descriptor = fs::openat(directory, name.as_ref(), flags | FILE_FLAGS, FILE_MODE)?;
     let file = File::from(descriptor);
     if !file.metadata()?.is_file() {
@@ -266,7 +254,7 @@ fn open_file(
 
 fn with_lock<T, E: From<io::Error>>(
     directory: &File,
-    operation: impl FnOnce(&File) -> Result<T, E>,
+    operation: impl FnOnce(ConfigWriter<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let _process = LOCAL_WRITER
         .lock()
@@ -281,10 +269,13 @@ fn with_lock<T, E: From<io::Error>>(
     }
     require_same_entry(directory, LOCK, &lock)?;
     // Drop the file before the local guard. Closing it releases the POSIX lock.
-    operation(&lock)
+    operation(ConfigWriter {
+        directory,
+        lock: &lock,
+    })
 }
 
-fn read_file(directory: &File, name: impl AsRef<std::ffi::OsStr>) -> io::Result<String> {
+fn read_file(directory: &File, name: impl AsRef<OsStr>) -> io::Result<String> {
     read_text(open_file(directory, name, OFlags::RDONLY)?)
 }
 
@@ -342,15 +333,6 @@ fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn require_unchanged(directory: &File, expected: &str) -> io::Result<()> {
-    if optional(read_file(directory, CONFIG))?.as_deref() != Some(expected) {
-        return Err(io::Error::other(
-            "The file changed while saving. Reload it and try again.",
-        ));
-    }
-    Ok(())
-}
-
 fn require_same_entry(directory: &File, name: &str, opened: &File) -> io::Result<()> {
     let current = fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
     let original = fs::fstat(opened)?;
@@ -366,6 +348,19 @@ struct TemporaryFile<'a> {
     directory: &'a File,
     name: String,
     file: File,
+}
+
+impl TemporaryFile<'_> {
+    fn replace(self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        fs::renameat(
+            self.directory,
+            self.name.as_str(),
+            self.directory,
+            name.as_ref(),
+        )?;
+        sync_directory(self.directory);
+        Ok(())
+    }
 }
 
 impl Drop for TemporaryFile<'_> {

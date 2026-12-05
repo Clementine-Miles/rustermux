@@ -1,7 +1,6 @@
 package com.termux.api.apis;
 
 import android.content.ClipData;
-import android.content.ClipData.Item;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -24,61 +23,37 @@ public class ClipboardAPI {
         final ClipData clipData = clipboard.getPrimaryClip();
 
         boolean version2 = "2".equals(intent.getStringExtra("api_version"));
-        if (version2) {
-            boolean set = intent.getBooleanExtra("set", false);
-            if (set) {
-                ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
-                    @Override
-                    protected boolean trimInput() {
-                        return false;
-                    }
+        if (version2 && intent.getBooleanExtra("set", false)) {
+            ResultReturner.returnData(apiReceiver, intent, new ResultReturner.WithStringInput() {
+                @Override
+                protected boolean trimInput() {
+                    return false;
+                }
 
-                    @Override
-                    public void writeResult(PrintWriter out) {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("", inputString));
-                    }
-                });
-            } else {
-                ResultReturner.returnData(apiReceiver, intent, out -> {
-                    if (clipData == null) {
-                        out.print("");
-                    } else {
-                        int itemCount = clipData.getItemCount();
-                        for (int i = 0; i < itemCount; i++) {
-                            Item item = clipData.getItemAt(i);
-                            CharSequence text = item.coerceToText(context);
-                            if (!TextUtils.isEmpty(text)) {
-                                out.print(text);
-                            }
-                        }
-                    }
-                });
-            }
-        } else {
-            final String newClipText = intent.getStringExtra("text");
-            if (newClipText != null) {
-                // Set clip.
-                clipboard.setPrimaryClip(ClipData.newPlainText("", newClipText));
-            }
-
-            ResultReturner.returnData(apiReceiver, intent, out -> {
-                if (newClipText == null) {
-                    // Get clip.
-                    if (clipData == null) {
-                        out.print("");
-                    } else {
-                        int itemCount = clipData.getItemCount();
-                        for (int i = 0; i < itemCount; i++) {
-                            Item item = clipData.getItemAt(i);
-                            CharSequence text = item.coerceToText(context);
-                            if (!TextUtils.isEmpty(text)) {
-                                out.print(text);
-                            }
-                        }
-                    }
+                @Override
+                public void writeResult(PrintWriter out) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", inputString));
                 }
             });
+            return;
         }
-    }
 
+        if (!version2) {
+            String newClipText = intent.getStringExtra("text");
+            if (newClipText != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("", newClipText));
+                ResultReturner.returnData(apiReceiver, intent, out -> {});
+                return;
+            }
+        }
+
+        ResultReturner.returnData(apiReceiver, intent, out -> {
+            if (clipData == null) return;
+            int itemCount = clipData.getItemCount();
+            for (int i = 0; i < itemCount; i++) {
+                CharSequence text = clipData.getItemAt(i).coerceToText(context);
+                if (!TextUtils.isEmpty(text)) out.print(text);
+            }
+        });
+    }
 }

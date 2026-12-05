@@ -133,8 +133,7 @@ public final class TermuxService extends Service {
         public void cancelPendingSessions() {
             requireMainLooper();
             launchRequests.clear();
-            notifySessionsChanged();
-            updateNotification();
+            updateSessionStateAndNotification();
         }
 
         public boolean selectSession(String id) {
@@ -209,7 +208,7 @@ public final class TermuxService extends Service {
     private final IBinder mBinder = new LocalBinder();
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final SessionRegistry<TerminalSession> sessions = new SessionRegistry<>();
-    private final SessionLaunchRequests launchRequests = new SessionLaunchRequests();
+    private final SessionLaunchRequests launchRequests = new SessionLaunchRequests(MAX_SESSIONS);
     private final List<AppShell> tasks = new ArrayList<>();
     private final TermuxTerminalSessionServiceClient terminalClient = new TermuxTerminalSessionServiceClient(this);
     private final Runnable configObserver = this::applyTerminalConfiguration;
@@ -539,8 +538,7 @@ public final class TermuxService extends Service {
             if (bootstrapReady && sessions.size() >= MAX_SESSIONS) return new LaunchResult(LaunchStatus.LIMIT_REACHED, null);
             if (!launchRequests.add(environment)) return new LaunchResult(LaunchStatus.LIMIT_REACHED, null);
             if (!bootstrapReady) TermuxInstaller.startBootstrap(getApplicationContext());
-            notifySessionsChanged();
-            updateNotification();
+            updateSessionStateAndNotification();
             return new LaunchResult(bootstrapReady ? LaunchStatus.QUEUED : LaunchStatus.WAITING_FOR_BOOTSTRAP, null);
         }
         return startTerminal(ordinaryShell(environment));
@@ -558,8 +556,7 @@ public final class TermuxService extends Service {
             if (result.status() == LaunchStatus.LIMIT_REACHED)
                 notifyEvent(new SessionEvent(SessionEventKind.QUEUED_LAUNCH_REJECTED, null, null, 0));
         }
-        notifySessionsChanged();
-        updateNotification();
+        updateSessionStateAndNotification();
     }
 
     private ExecutionRequest ordinaryShell(Environment environment) {
@@ -596,12 +593,10 @@ public final class TermuxService extends Service {
             }
             if (created != null) discardFailedTerminal(created, previous);
             reportLaunchFailure(created == null ? null : created.mHandle, failure);
-            notifySessionsChanged();
-            updateNotification();
+            updateSessionStateAndNotification();
             return new LaunchResult(LaunchStatus.FAILED, null);
         }
-        notifySessionsChanged();
-        updateNotification();
+        updateSessionStateAndNotification();
         return new LaunchResult(LaunchStatus.STARTING, created.mHandle);
     }
 
@@ -616,8 +611,7 @@ public final class TermuxService extends Service {
                 reportLaunchFailure(terminal.mHandle, failure);
             }
         }
-        notifySessionsChanged();
-        updateNotification();
+        updateSessionStateAndNotification();
     }
 
     private void discardFailedTerminal(TerminalSession terminal, @Nullable TerminalSession previous) {
@@ -641,18 +635,14 @@ public final class TermuxService extends Service {
     public void onTerminalTransportClosed(@NonNull TerminalSession terminal) {
         if (terminal.processSnapshot().child() == PtyProcess.Child.CHILD_REAP_PENDING &&
             sessions.disconnected(terminal.mHandle)) {
-            notifySessionsChanged();
-            updateNotification();
+            updateSessionStateAndNotification();
         }
     }
 
     public void onTerminalProcessFinished(@NonNull TerminalSession terminal) {
         if (sessions.exited(terminal.mHandle)) {
             if (mWantsToStop) sessions.close(terminal.mHandle);
-            else {
-                notifySessionsChanged();
-                updateNotification();
-            }
+            else updateSessionStateAndNotification();
         }
     }
 
@@ -695,8 +685,7 @@ public final class TermuxService extends Service {
             if (outcome == TerminalSession.Termination.UNAVAILABLE) return false;
             sessions.creationFailed(id);
             terminal.detachProcessCallbacks();
-            notifySessionsChanged();
-            updateNotification();
+            updateSessionStateAndNotification();
             return true;
         }
         if (!sessions.terminating(id)) return false;
@@ -719,9 +708,13 @@ public final class TermuxService extends Service {
         TerminalSession terminal = sessions.get(id);
         if (!sessions.close(id)) return false;
         if (terminal != null) terminal.detachProcessCallbacks();
+        updateSessionStateAndNotification();
+        return true;
+    }
+
+    private void updateSessionStateAndNotification() {
         notifySessionsChanged();
         updateNotification();
-        return true;
     }
 
     private void notifySessionsChanged() {
@@ -791,7 +784,6 @@ public final class TermuxService extends Service {
     private Notification buildNotification() {
         Resources res = getResources();
 
-        // Set notification text
         int sessionCount = sessions.size();
         int taskCount = tasks.size() + activeSafTransfers;
         int pendingCount = launchRequests.size();
@@ -801,50 +793,37 @@ public final class TermuxService extends Service {
         }
         if (pendingCount > 0) notificationText += ", " + pendingCount + " waiting";
 
-        final boolean wakeLockHeld = mWakeLock != null;
+        boolean wakeLockHeld = mWakeLock != null;
         if (wakeLockHeld) notificationText += " (wake lock held)";
 
+        // Wake and Wi-Fi locks raise the notification priority because they consume power.
+        int priority = wakeLockHeld ? Notification.PRIORITY_HIGH : Notification.PRIORITY_LOW;
 
-        // Set notification priority
-        // If holding a wake or wifi lock consider the notification of high priority since it's using power,
-        // otherwise use a low priority
-        int priority = (wakeLockHeld) ? Notification.PRIORITY_HIGH : Notification.PRIORITY_LOW;
-
-
-        // Build the notification
-        Notification.Builder builder =  NotificationUtils.geNotificationBuilder(this,
+        Notification.Builder builder = NotificationUtils.geNotificationBuilder(this,
             TermuxConstants.TERMUX_APP_NOTIFICATION_CHANNEL_ID, priority,
             TermuxConstants.TERMUX_APP_NAME, notificationText, null,
             null, null, NotificationUtils.NOTIFICATION_MODE_SILENT);
-        if (builder == null)  return null;
+        if (builder == null) return null;
 
-        // No need to show a timestamp:
         builder.setShowWhen(false);
-
-        // Set notification icon
         builder.setSmallIcon(R.drawable.ic_service_notification);
-
-        // Set background color for small notification icon
         builder.setColor(0xFF607D8B);
-
-        // TermuxSessions are always ongoing
         builder.setOngoing(true);
 
+        builder.addAction(android.R.drawable.ic_delete, res.getString(R.string.notification_action_exit),
+            notificationAction(TERMUX_SERVICE.ACTION_STOP_SERVICE));
 
-        // Set Exit button action
-        Intent exitIntent = new Intent(this, TermuxService.class).setAction(TERMUX_SERVICE.ACTION_STOP_SERVICE);
-        builder.addAction(android.R.drawable.ic_delete, res.getString(R.string.notification_action_exit), PendingIntent.getService(this, 0, exitIntent, PendingIntent.FLAG_IMMUTABLE));
-
-
-        // Set Wakelock button actions
-        String newWakeAction = wakeLockHeld ? TERMUX_SERVICE.ACTION_WAKE_UNLOCK : TERMUX_SERVICE.ACTION_WAKE_LOCK;
-        Intent toggleWakeLockIntent = new Intent(this, TermuxService.class).setAction(newWakeAction);
+        String wakeAction = wakeLockHeld ? TERMUX_SERVICE.ACTION_WAKE_UNLOCK : TERMUX_SERVICE.ACTION_WAKE_LOCK;
         String actionTitle = res.getString(wakeLockHeld ? R.string.notification_action_wake_unlock : R.string.notification_action_wake_lock);
         int actionIcon = wakeLockHeld ? android.R.drawable.ic_lock_idle_lock : android.R.drawable.ic_lock_lock;
-        builder.addAction(actionIcon, actionTitle, PendingIntent.getService(this, 0, toggleWakeLockIntent, PendingIntent.FLAG_IMMUTABLE));
-
+        builder.addAction(actionIcon, actionTitle, notificationAction(wakeAction));
 
         return builder.build();
+    }
+
+    private PendingIntent notificationAction(String action) {
+        Intent intent = new Intent(this, TermuxService.class).setAction(action);
+        return PendingIntent.getService(this, 0, intent, PendingIntent.FLAG_IMMUTABLE);
     }
 
     private void setupNotificationChannel() {

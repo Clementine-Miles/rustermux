@@ -3,7 +3,9 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Maximum number of bytes in each Activity Manager output stream.
+pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug)]
 pub(crate) enum RequestError {
@@ -50,7 +52,8 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub(crate) fn failure(message: impl Into<Vec<u8>>) -> Self {
+    /// Creates a failed reply with an error message in stderr.
+    pub fn failure(message: impl Into<Vec<u8>>) -> Self {
         Self {
             status: 1,
             stdout: Vec::new(),
